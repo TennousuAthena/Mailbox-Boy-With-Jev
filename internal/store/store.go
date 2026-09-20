@@ -1,0 +1,203 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"mailboxboy/internal/policy"
+)
+
+type DB struct {
+	sql *sql.DB
+}
+
+type Record struct {
+	MessageID    string
+	ThreadID     string
+	HistoryID    string
+	FromAddress  string
+	Subject      string
+	Date         string
+	Snippet      string
+	ClassifiedAt time.Time
+	PackVersion  string
+	DumpToSpam   bool
+	NeedsReview  bool
+	Labels       []string
+	AnswersJSON  string
+	DecisionJSON string
+}
+
+func Open(path string) (*DB, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	sqlDB, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, err
+	}
+	sqlDB.SetMaxOpenConns(1)
+	if _, err := sqlDB.Exec(`PRAGMA foreign_keys = ON;`); err != nil {
+		_ = sqlDB.Close()
+		return nil, err
+	}
+	db := &DB{sql: sqlDB}
+	if err := db.migrate(); err != nil {
+		_ = sqlDB.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func (db *DB) Close() error { return db.sql.Close() }
+
+func (db *DB) migrate() error {
+	_, err := db.sql.Exec(`
+CREATE TABLE IF NOT EXISTS meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+  id TEXT PRIMARY KEY,
+  thread_id TEXT,
+  history_id TEXT,
+  from_address TEXT,
+  subject TEXT,
+  date TEXT,
+  snippet TEXT,
+  classified_at TEXT,
+  pack_version TEXT,
+  dump_to_spam INTEGER,
+  needs_review INTEGER,
+  labels_json TEXT,
+  answers_json TEXT,
+  decision_json TEXT
+);
+`)
+	return err
+}
+
+func (db *DB) Meta(key string) (string, error) {
+	var v string
+	err := db.sql.QueryRow(`SELECT value FROM meta WHERE key = ?`, key).Scan(&v)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return v, err
+}
+
+func (db *DB) SetMeta(key, value string) error {
+	_, err := db.sql.Exec(`INSERT INTO meta(key, value) VALUES(?, ?)
+ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
+	return err
+}
+
+func (db *DB) HistoryID() (string, error) { return db.Meta("history_id") }
+func (db *DB) SetHistoryID(id string) error {
+	return db.SetMeta("history_id", id)
+}
+
+func (db *DB) Get(id string) (Record, bool, error) {
+	var r Record
+	var classified string
+	var dump, review int
+	var labels, answers, decision string
+	err := db.sql.QueryRow(`
+SELECT id, thread_id, history_id, from_address, subject, date, snippet,
+       classified_at, pack_version, dump_to_spam, needs_review, labels_json, answers_json, decision_json
+FROM messages WHERE id = ?`, id).Scan(
+		&r.MessageID, &r.ThreadID, &r.HistoryID, &r.FromAddress, &r.Subject, &r.Date, &r.Snippet,
+		&classified, &r.PackVersion, &dump, &review, &labels, &answers, &decision,
+	)
+	if err == sql.ErrNoRows {
+		return Record{}, false, nil
+	}
+	if err != nil {
+		return Record{}, false, err
+	}
+	r.DumpToSpam = dump != 0
+	r.NeedsReview = review != 0
+	r.AnswersJSON = answers
+	r.DecisionJSON = decision
+	_ = json.Unmarshal([]byte(labels), &r.Labels)
+	if classified != "" {
+		r.ClassifiedAt, _ = time.Parse(time.RFC3339, classified)
+	}
+	return r, true, nil
+}
+
+func (db *DB) Upsert(r Record) error {
+	labels, _ := json.Marshal(r.Labels)
+	dump, review := 0, 0
+	if r.DumpToSpam {
+		dump = 1
+	}
+	if r.NeedsReview {
+		review = 1
+	}
+	_, err := db.sql.Exec(`INSERT INTO messages(
+  id, thread_id, history_id, from_address, subject, date, snippet,
+  classified_at, pack_version, dump_to_spam, needs_review, labels_json, answers_json, decision_json
+) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(id) DO UPDATE SET
+  thread_id=excluded.thread_id,
+  history_id=excluded.history_id,
+  from_address=excluded.from_address,
+  subject=excluded.subject,
+  date=excluded.date,
+  snippet=excluded.snippet,
+  classified_at=excluded.classified_at,
+  pack_version=excluded.pack_version,
+  dump_to_spam=excluded.dump_to_spam,
+  needs_review=excluded.needs_review,
+  labels_json=excluded.labels_json,
+  answers_json=excluded.answers_json,
+  decision_json=excluded.decision_json`,
+		r.MessageID, r.ThreadID, r.HistoryID, r.FromAddress, r.Subject, r.Date, r.Snippet,
+		r.ClassifiedAt.UTC().Format(time.RFC3339), r.PackVersion, dump, review, string(labels), r.AnswersJSON, r.DecisionJSON,
+	)
+	return err
+}
+
+func (db *DB) ListReview(limit int) ([]Record, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := db.sql.Query(`SELECT id, thread_id, from_address, subject, date, snippet, labels_json, pack_version
+FROM messages WHERE needs_review = 1 ORDER BY classified_at DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Record
+	for rows.Next() {
+		var r Record
+		var labels string
+		if err := rows.Scan(&r.MessageID, &r.ThreadID, &r.FromAddress, &r.Subject, &r.Date, &r.Snippet, &labels, &r.PackVersion); err != nil {
+			return nil, err
+		}
+		r.NeedsReview = true
+		_ = json.Unmarshal([]byte(labels), &r.Labels)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func EncodeDecision(d policy.Decision) string {
+	b, _ := json.Marshal(d)
+	return string(b)
+}
+
+func MustJSON(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprintf("%q", err.Error())
+	}
+	return string(b)
+}

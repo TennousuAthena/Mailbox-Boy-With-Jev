@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mailboxboy.dev/schemas/systemone-request.v1.json",
+  "title": "TypeSafe SystemOne request (MailboxBoy)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["model", "state", "questions"],
+  "properties": {
+    "model": {
+      "type": "string",
+      "const": "jev-1.13.0"
+    },
+    "state": {
+      "$ref": "https://mailboxboy.dev/schemas/mailboxboy-state.v1.json"
+    },
+    "questions": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "patternProperties": {
+        "^safety\\.(spam|fraud)$": { "$ref": "#/$defs/noulQuestion" },
+        "^label\\.[a-z][a-z0-9_]*$": { "$ref": "#/$defs/noulQuestion" },
+        "^scale\\.[a-z][a-z0-9_]*$": { "$ref": "#/$defs/scoreQuestion" }
+      }
+    }
+  },
+  "$defs": {
+    "noulQuestion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "instructions", "criteria"],
+      "properties": {
+        "type": { "const": "noul" },
+        "instructions": { "type": "string", "minLength": 1 },
+        "criteria": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["true", "false"],
+          "properties": {
+            "true": { "type": "string", "minLength": 1 },
+            "false": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "scoreQuestion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "instructions", "criteria"],
+      "properties": {
+        "type": { "const": "score" },
+        "instructions": { "type": "string", "minLength": 1 },
+        "criteria": {
+          "type": "array",
+          "minItems": 2,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}

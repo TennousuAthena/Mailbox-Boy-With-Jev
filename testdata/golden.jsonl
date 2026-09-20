@@ -1,0 +1,5 @@
+{"id":"tuition-en","language":"en","eml":"tuition_en.eml","expected_labels":["校园","金融","通知/重要"]}
+{"id":"personal-zh","language":"zh","eml":"personal_zh.eml","expected_labels":["校园","个人往来","待回复"]}
+{"id":"phish-zh","language":"zh","eml":"phish_zh.eml","expect_spam_dump":true,"expected_labels":["安全"]}
+{"id":"newsletter-en","language":"en","eml":"newsletter_en.eml","expected_labels":["订阅"]}
+{"id":"otp-zh","language":"zh","eml":"otp_zh.eml","expected_labels":["验证码","校园"]}

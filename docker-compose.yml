@@ -1,0 +1,32 @@
+# Runtime files: ./config (OAuth + taxonomy) and ./data (SQLite).
+# Secrets stay on the host. Full steps: docs/deploy.md
+
+services:
+  mailboxboy:
+    build: .
+    image: mailboxboy:local
+    restart: unless-stopped
+    # If ./config is owned by root on the server, uncomment:
+    # user: "0:0"
+    ports:
+      - "8080:8080"
+    env_file:
+      - .env
+    environment:
+      MAILBOXBOY_CONFIG_DIR: /config
+      MAILBOXBOY_DATA_DIR: /data
+      MAILBOXBOY_LISTEN: ":8080"
+      MAILBOXBOY_POLL: "5s"
+      TZ: Asia/Hong_Kong
+      # Optional instant Gmail push (Pub/Sub push URL: https://host/hooks/gmail?token=...)
+      # GMAIL_PUBSUB_TOPIC: projects/YOUR_PROJECT/topics/gmail-mailboxboy
+      # MAILBOXBOY_WEBHOOK_TOKEN: change-me
+    volumes:
+      - ${MAILBOXBOY_CONFIG:-./config}:/config
+      - ${MAILBOXBOY_DATA:-./data}:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

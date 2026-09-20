@@ -1,0 +1,51 @@
+{
+  "model": "jev-1.13.0",
+  "state": {
+    "schema_version": "mailboxboy.state.v1",
+    "email": {
+      "from_name": "Prize Desk",
+      "from_address": "alerts@phish.example",
+      "to": ["owner@example.com"],
+      "subject": "Verify your mailbox now",
+      "date": "Sat, 19 Sep 2026 10:00:00 +0800",
+      "body_text": "Your account will close. Send the code we just mailed you to this address.",
+      "list_unsubscribe": false,
+      "has_attachments": false,
+      "snippet": "Your account will close."
+    },
+    "owner": {
+      "addresses": ["owner@example.com"],
+      "note": "Owner reads Chinese and English. Classify by meaning, not language.",
+      "known_senders": [],
+      "campus_domains": []
+    },
+    "taxonomy": {
+      "spam": {
+        "name": "垃圾邮件",
+        "description": "Unsolicited bulk advertising or irrelevant mass mail. Bank statements, campus notices, and login codes are not spam."
+      },
+      "fraud": {
+        "name": "欺诈",
+        "description": "Phishing, fake support, credential or code theft, fake prizes, impersonated banks or registrars."
+      }
+    }
+  },
+  "questions": {
+    "safety.spam": {
+      "type": "noul",
+      "instructions": "Does this email belong to the user category named in `taxonomy.spam.name`? Use `taxonomy.spam.description` as the complete definition. Answer yes only if the email matches that definition.",
+      "criteria": {
+        "true": "The email matches the user's spam definition.",
+        "false": "The email does not match the user's spam definition."
+      }
+    },
+    "safety.fraud": {
+      "type": "noul",
+      "instructions": "Does this email belong to the user category named in `taxonomy.fraud.name`? Use `taxonomy.fraud.description` as the complete definition. Answer yes only if the email matches that definition.",
+      "criteria": {
+        "true": "The email matches the user's fraud definition.",
+        "false": "The email does not match the user's fraud definition."
+      }
+    }
+  }
+}

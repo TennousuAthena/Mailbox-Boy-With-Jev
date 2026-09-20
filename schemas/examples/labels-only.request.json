@@ -1,0 +1,64 @@
+{
+  "model": "jev-1.13.0",
+  "state": {
+    "schema_version": "mailboxboy.state.v1",
+    "email": {
+      "from_name": "Bursar Office",
+      "from_address": "bursar@university.edu",
+      "to": ["student@university.edu"],
+      "subject": "Tuition installment due Friday",
+      "date": "Mon, 14 Sep 2026 09:12:00 +0800",
+      "body_text": "Your second tuition installment is due this Friday. Pay in the campus portal to avoid a late fee.",
+      "list_unsubscribe": false,
+      "has_attachments": false,
+      "snippet": "Your second tuition installment is due this Friday."
+    },
+    "owner": {
+      "addresses": ["student@university.edu"],
+      "note": "Owner reads Chinese and English. Classify by meaning, not language.",
+      "known_senders": ["advisor@university.edu"],
+      "campus_domains": ["university.edu"]
+    },
+    "taxonomy": {
+      "campus": {
+        "name": "校园",
+        "description": "University, faculty, registrar, dorm, scholarship, campus portals. A student shopping off-campus is not this category."
+      },
+      "finance": {
+        "name": "金融",
+        "description": "Banking, payment, bills, invoices, refunds, investing."
+      },
+      "notice_level": {
+        "name": "通知强度",
+        "description": "Only for institutional or system notices, not personal conversation."
+      }
+    }
+  },
+  "questions": {
+    "label.campus": {
+      "type": "noul",
+      "instructions": "Does this email belong to the user category named in `taxonomy.campus.name`? Use `taxonomy.campus.description` as the complete definition. Answer yes only if the email matches that definition.",
+      "criteria": {
+        "true": "The email matches the user's campus definition.",
+        "false": "The email does not match the user's campus definition."
+      }
+    },
+    "label.finance": {
+      "type": "noul",
+      "instructions": "Does this email belong to the user category named in `taxonomy.finance.name`? Use `taxonomy.finance.description` as the complete definition. Answer yes only if the email matches that definition.",
+      "criteria": {
+        "true": "The email matches the user's finance definition.",
+        "false": "The email does not match the user's finance definition."
+      }
+    },
+    "scale.notice_level": {
+      "type": "score",
+      "instructions": "If this email is an institutional or system notice as defined by `taxonomy.notice_level.description`, how severe is it? If it is not a notice, choose the lowest level.",
+      "criteria": [
+        "Routine announcement",
+        "Affects rights or has a deadline, not drop-everything",
+        "Same-day cutoff, outage, account risk"
+      ]
+    }
+  }
+}

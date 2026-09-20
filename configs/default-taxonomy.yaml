@@ -1,0 +1,131 @@
+safety:
+  spam:
+    enabled: true
+    dump_to_gmail_spam: true
+    threshold: 0.85
+    gray_min: 0.55
+    name: 垃圾邮件
+    description: >
+      Unsolicited bulk advertising or irrelevant mass mail.
+      Bank statements, campus notices, login codes, and shipping updates are not spam.
+    true_means: The email matches this spam definition.
+    false_means: The email does not match this spam definition.
+  fraud:
+    enabled: true
+    dump_to_gmail_spam: true
+    threshold: 0.85
+    gray_min: 0.55
+    name: 欺诈
+    description: >
+      Phishing, fake support, credential or code theft, fake prizes,
+      impersonated banks or campus registrars.
+    true_means: The email matches this fraud definition.
+    false_means: The email does not match this fraud definition.
+
+owner:
+  addresses: []
+  note: >
+    Owner reads Chinese and English. Classify by meaning, not by language.
+  known_senders: []
+  campus_domains: []
+
+labels:
+  - id: campus
+    enabled: true
+    type: noul
+    name: 校园
+    gmail: 校园
+    threshold: 0.65
+    description: >
+      University, faculty, registrar, dorm, scholarship, campus portals.
+      A student shopping off-campus is not this category.
+  - id: finance
+    enabled: true
+    type: noul
+    name: 金融
+    gmail: 金融
+    threshold: 0.65
+    description: >
+      Banking, payment, bills, invoices, refunds, investing.
+  - id: work
+    enabled: true
+    type: noul
+    name: 工作
+    gmail: 工作
+    threshold: 0.65
+    description: >
+      Employment, coworkers, professional tools, workplace systems.
+      Campus coursework is not this category.
+  - id: personal
+    enabled: true
+    type: noul
+    name: 个人往来
+    gmail: 个人往来
+    threshold: 0.65
+    description: >
+      One-to-one or small-group mail from a real person, not an institution blast.
+  - id: shopping
+    enabled: true
+    type: noul
+    name: 购物
+    gmail: 购物
+    threshold: 0.65
+    description: >
+      Orders, receipts, returns, and merchant promotions the owner opted into.
+  - id: travel
+    enabled: true
+    type: noul
+    name: 出行
+    gmail: 出行
+    threshold: 0.65
+    description: >
+      Tickets, hotels, boarding passes, itineraries.
+  - id: logistics
+    enabled: true
+    type: noul
+    name: 物流
+    gmail: 物流
+    threshold: 0.65
+    description: >
+      Parcel tracking, delivery, pickup notices.
+  - id: verification
+    enabled: true
+    type: noul
+    name: 验证码
+    gmail: 验证码
+    threshold: 0.65
+    description: >
+      Login, password reset, or device verification codes.
+  - id: newsletter
+    enabled: true
+    type: noul
+    name: 订阅
+    gmail: 订阅
+    threshold: 0.65
+    description: >
+      Newsletters and marketing mail, especially with an unsubscribe path.
+  - id: needs_reply
+    enabled: true
+    type: noul
+    name: 待回复
+    gmail: 待回复
+    threshold: 0.7
+    description: >
+      The owner is expected to write back as a person, not just tap a receipt.
+  - id: notice_level
+    enabled: true
+    type: score
+    name: 通知强度
+    description: >
+      Only for institutional or system notices, not personal conversation.
+      If the mail is not a notice, use the lowest level.
+    score_confidence: 0.7
+    levels:
+      - name: 例行
+        description: Routine announcement. Do not apply a Gmail label at this level.
+      - name: 重要
+        gmail: 通知/重要
+        description: Affects rights or has a deadline, not drop-everything
+      - name: 紧急
+        gmail: 通知/紧急
+        description: Same-day cutoff, outage, account risk

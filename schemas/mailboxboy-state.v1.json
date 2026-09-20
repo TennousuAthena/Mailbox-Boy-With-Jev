@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mailboxboy.dev/schemas/mailboxboy-state.v1.json",
+  "title": "MailboxBoy state v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "email", "owner", "taxonomy"],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "mailboxboy.state.v1"
+    },
+    "email": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from_name",
+        "from_address",
+        "to",
+        "subject",
+        "date",
+        "body_text",
+        "list_unsubscribe",
+        "has_attachments",
+        "snippet"
+      ],
+      "properties": {
+        "from_name": { "type": "string" },
+        "from_address": { "type": "string" },
+        "to": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "subject": { "type": "string" },
+        "date": { "type": "string" },
+        "body_text": {
+          "type": "string",
+          "maxLength": 12000
+        },
+        "list_unsubscribe": { "type": "boolean" },
+        "has_attachments": { "type": "boolean" },
+        "snippet": {
+          "type": "string",
+          "maxLength": 512
+        }
+      }
+    },
+    "owner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["addresses", "note", "known_senders", "campus_domains"],
+      "properties": {
+        "addresses": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "note": { "type": "string" },
+        "known_senders": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "campus_domains": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "taxonomy": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "description"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "description": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}

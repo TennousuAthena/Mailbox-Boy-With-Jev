@@ -1,0 +1,14 @@
+.git
+.github
+docs
+testdata
+.env
+.env.example
+*.db
+*.test
+/mailboxboy
+/config/*
+/data/*
+.DS_Store
+.idea
+.vscode
