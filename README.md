@@ -2,24 +2,25 @@
 
 # 📬 MailboxBoy
 
-**Agent-First, Local-First Personal Mail Classifier & Labeler**
+**Agent-First Personal Mail Classifier & Labeler**
 
-*Powered by local [StartLux-Decision](https://github.com/StartLuxLabs/StartLux-Decision) / oMLX · Built-in **MCP Server** & **Agent Skill** · Zero-OAuth **IMAP** + **Gmail API***
+*Works with any **Decision / System One** (`/v1/decisions`, `/v1/systemone`) API · Built-in **MCP Server** & **Agent Skill** · Zero-OAuth **IMAP** + **Gmail API***
 
 **English** | [简体中文](README.zh-CN.md)
 
 [![Go](https://img.shields.io/badge/Go-1.24+-00ADD8?logo=go&logoColor=white)](go.mod)
 [![MCP](https://img.shields.io/badge/MCP-Stdio%20Server-6E56CF)](skills/mailboxboy/references/mcp-tools.md)
 [![Agent Skill](https://img.shields.io/badge/Agent-Skill%20Ready-10B981)](skills/mailboxboy/SKILL.md)
-[![Local-First](https://img.shields.io/badge/Privacy-100%25%20Local-F59E0B)](#security--privacy)
+[![Decision / System One](https://img.shields.io/badge/API-Decision%20%2F%20System%20One-F59E0B)](#key-capabilities)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 </div>
 
 ---
 
-**MailboxBoy** is designed to be operated by **AI agents** (via **MCP** or an installable **Agent Skill**) rather than manual clicking. It classifies mixed English/Chinese emails into your personal taxonomy using a local **StartLux-Decision** model (`http://127.0.0.1:8000/v1/systemone`), while deterministic Go policy controls safety gates, anti-fraud authentication checks, review routing, and mailbox writes.
+**MailboxBoy** is designed to be operated by **AI agents** (via **MCP** or an installable **Agent Skill**) rather than manual clicking. It classifies mixed English/Chinese emails into your personal taxonomy through **any Decision / System One compatible endpoint** (`/v1/decisions` or `/v1/systemone`, self-hosted or remote), while deterministic Go policy controls safety gates, anti-fraud authentication checks, review routing, and mailbox writes.
 
+- **Works with any Decision / System One API:** Connects to any server implementing the structured Decision (`/v1/decisions`) or System One (`/v1/systemone`) protocol (`noul`, `choice`, `score`) — bring your own self-hosted deployment or remote endpoint.
 - **No send, no delete, unread-safe:** Never sends or deletes mail; IMAP reads always use `BODY.PEEK[]` so unread flags stay untouched.
 - **Any email provider, zero GCP/OAuth pain:** Use standard **IMAP** with an App Password / 授权码 (Gmail, QQ, 163/126, iCloud, Fastmail, Proton Bridge, self-hosted) or **standalone Gmail API OAuth**.
 - **Built for AI Agents:** Ships a zero-dependency **MCP stdio server (`mailboxboy mcp`)**, structured **`--json` CLI**, installable **`skills/mailboxboy/SKILL.md`**, and a dedicated [**Agent Operating Guide**](docs/agent.md).
@@ -34,7 +35,7 @@ Copy and paste this prompt to your AI coding assistant (Claude Code, Codex, Curs
 Clone https://github.com/TennousuAthena/Mailbox-Boy-With-Jev (or use the local checkout) and set up MailboxBoy for my inbox by strictly following docs/agent.md and skills/mailboxboy/SKILL.md:
 
 1. Build the binary (`make build`) and verify `make test` passes.
-2. Check if a local StartLux-Decision / oMLX server is reachable on http://127.0.0.1:8000/v1/models (if not, ask me for the endpoint, model ID, and whether an API key is needed).
+2. Ask me for my Decision / System One API endpoint (`/v1/systemone` or `/v1/decisions`), model ID, and whether an API key is needed, then confirm connectivity.
 3. Ask me whether to use IMAP mode (recommended: App Password / 授权码, works with Gmail/QQ/163/iCloud/Fastmail) or standalone Gmail OAuth, then guide me to place credentials safely in `.env` — NEVER print, echo, or commit secrets.
 4. Initialize `taxonomy.yaml` and set safe tag-only mode first (`mailboxboy safety spam dump off` and `mailboxboy safety fraud dump off`).
 5. Verify connectivity via `./bin/mailboxboy status --json`, then run a dry-run on my latest 20 emails (`./bin/mailboxboy sync --max 20 --json`) and show me a clean summary table before asking whether to `--apply` labels or register `mailboxboy mcp`.
@@ -76,7 +77,7 @@ Build the binary (`make build`) and register `mailboxboy mcp` in Claude Desktop,
 
 | Tool | Mode | Description |
 | --- | --- | --- |
-| `mailbox_status` | Read-only | Inspect backend connectivity, StartLux endpoint/model, taxonomy pack hash, and SQLite stats (redacts all secrets) |
+| `mailbox_status` | Read-only | Inspect backend connectivity, decision endpoint/model, taxonomy pack hash, and SQLite stats (redacts all secrets) |
 | `mailbox_labels_list` | Read-only | Read `taxonomy.yaml` safety switches, thresholds, owner hints, and labels |
 | `mailbox_labels_manage` | Mutating | `init`, `ensure` remote folders/labels, `add`/`set`/`disable` labels, or toggle `safety` (`enabled` / `dump_to_gmail_spam`) |
 | `mailbox_sync` | Dry-run default | Incremental, `--since` (`7d`, `60d`, `YYYY-MM-DD`), or `--full` classification; set `apply: true` to write labels |
@@ -93,7 +94,7 @@ For the complete agent contract, CLI `--json` schemas, and tuning knobs, read **
 | Capability | Details |
 | --- | --- |
 | **Dual Mailbox Backends** | **`imap`** (zero-OAuth App Password / 授权码, auto `X-GM-EXT-1` multi-label on Gmail, RFC 2971 `ID` for 163/126, RFC 6154 `\Junk` discovery, `copy`/`move` modes, real-time `IDLE` push) & **`standalone`** (Google Gmail API Desktop OAuth + optional Pub/Sub `users.watch`). |
-| **Local Decision Engine** | Talks to local **StartLux-Decision / oMLX** (`http://127.0.0.1:8000/v1/systemone`). Default **`compact`** pack uses `choice.category` to compress 13 questions down to 5 (**~4× faster** on bidirectional Instant models) with optional `full` 13Q mode. |
+| **Decision / System One API Compatible** | Works with any endpoint implementing the structured **Decision (`/v1/decisions`)** or **System One (`/v1/systemone`)** protocol (`noul`, `choice`, `score`), regardless of model runtime or hosting setup. Default **`compact`** pack uses `choice.category` to compress 13 questions down to 5 (**~4× faster**), with optional `full` 13Q mode. |
 | **Anti-Fraud `email.auth` & DOM Renderer** | Decodes UTF-8, `Windows-1252`, `GBK/GB18030`, and `Big5`; renders HTML DOM to clean readable text (stripping CSS/hidden preheaders/1×1 trackers); extracts `SPF`/`DKIM`/`DMARC`, organizational-domain DKIM alignment, `Reply-To` mismatch, ESP (`SendGrid`, `SES`, `Salesforce`, etc.), forwarding (`Cloudflare Email Routing`, `SRS`), and link domains to crush phishing false positives. |
 | **3-Stage IMAP Batch Pipeline** | `FetchBatch(16)` (`UID FETCH BODY.PEEK[]`) → parallel classification workers (default 8) → grouped `ApplyBatch(8)` (`UID COPY` per label on Gmail) with immediate SQLite checkpointing and instant resumability. |
 | **Deterministic Go Safety Gate** | Go—not the model—enforces thresholds, `known_senders`/`campus_domains` vetoes, tag-only `dump_to_gmail_spam: false` mode, and the `待复核` review queue. |
@@ -107,7 +108,7 @@ flowchart LR
   agent["AI Agent / MCP / Skill"] -->|stdio MCP or --json CLI| app["MailboxBoy (Go)"]
   mb["IMAP / Gmail API"] -->|BODY.PEEK FetchBatch| parse["Charset + HTML DOM + email.auth"]
   parse --> req["Compact 5Q / Full 13Q + JSON Schema"]
-  req --> model["Local StartLux-Decision / oMLX (:8000)"]
+  req --> model["Decision / System One API (/v1/decisions or /v1/systemone)"]
   model --> gate["Deterministic Go Policy Gate"]
   gate --> db[("SQLite Cache & Cursor")]
   gate -->|ApplyBatch UID COPY| mb
@@ -122,13 +123,13 @@ flowchart LR
 
 ### Prerequisites
 - Go 1.24+
-- Local [StartLux-Decision](https://github.com/StartLuxLabs/StartLux-Decision) or oMLX listening on `http://127.0.0.1:8000`
+- Any **Decision / System One** compatible endpoint (`/v1/decisions` or `/v1/systemone`, self-hosted or remote)
 - An IMAP account with App Password / 授权码 (or Google Desktop OAuth `credentials.json` for `standalone` mode)
 
 ### Build & Run (IMAP Mode)
 ```bash
 cp .env.example .env
-# Edit .env with IMAP_HOST, IMAP_USER, IMAP_PASS, STARTLUX_MODEL (and STARTLUX_API_KEY if required)
+# Edit .env with IMAP_HOST, IMAP_USER, IMAP_PASS, DECISION_ENDPOINT, DECISION_MODEL (and DECISION_API_KEY if required)
 
 make check
 make build
@@ -168,7 +169,7 @@ Mailbox-Boy-With-Jev/
 │   ├── mail/                         # MIME charset decoding, HTML DOM renderer, email.auth
 │   ├── classify/                     # Compact (5Q) & full (13Q) request builder & runner
 │   ├── policy/                       # Deterministic Go safety gate & label policy
-│   ├── typesafe/                     # StartLux /v1/systemone client & schema validator
+│   ├── typesafe/                     # Decision / System One API client & schema validator
 │   ├── taxonomy/                     # YAML taxonomy parser & pack version hash
 │   ├── store/                        # SQLite classification cache & isolated sync cursors
 │   └── config/                       # XDG paths, mode resolution, tuning env vars
@@ -186,7 +187,7 @@ Mailbox-Boy-With-Jev/
 
 ## 🔒 Security & Privacy
 
-- **100% Local Inference:** Pointing `STARTLUX_ENDPOINT` at `http://127.0.0.1:8000/v1/systemone` keeps all email content on your own machine.
+- **Self-Hostable / Local-Capable:** Pointing `DECISION_ENDPOINT` at a self-hosted local Decision / System One endpoint keeps all email content on your own machine.
 - **Zero Secret Commits:** `.env`, `credentials.json`, `token.json`, and `mailbox.db` are strictly gitignored and excluded from Docker images.
 - **Non-Destructive by Design:** MailboxBoy has no send or delete APIs, preserves unread status via `BODY.PEEK[]`, and defaults MCP/CLI sync calls to dry-run (`apply=false`).
 

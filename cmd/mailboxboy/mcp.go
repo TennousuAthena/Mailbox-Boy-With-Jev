@@ -122,17 +122,14 @@ func collectStatus(ctx context.Context, explicitMode string, checkBackend bool) 
 	if err != nil {
 		return StatusReport{}, err
 	}
-	rawEndpoint := config.EnvOr("STARTLUX_ENDPOINT", config.EnvOr("TYPESAFE_ENDPOINT", typesafe.DefaultEndpoint))
+	rawEndpoint := typesafe.ResolveRawEndpoint()
 	endpoint := "(invalid endpoint)"
 	if u, err := url.Parse(typesafe.NormalizeEndpoint(rawEndpoint)); err == nil && u.Host != "" && u.Opaque == "" {
 		u.User = nil
 		endpoint = u.String()
 	}
-	model := strings.TrimSpace(os.Getenv("STARTLUX_MODEL"))
-	if model == "" {
-		model = typesafe.DefaultModel
-	}
-	hasKey := strings.TrimSpace(os.Getenv("STARTLUX_API_KEY")) != "" || strings.TrimSpace(os.Getenv("TYPESAFE_API_KEY")) != ""
+	model := typesafe.ResolveModel()
+	hasKey := typesafe.ResolveAPIKey() != ""
 
 	rep := StatusReport{
 		Mode:              mode,
@@ -333,7 +330,7 @@ func serveMCP(ctx context.Context, defaultMode string, in io.Reader, out io.Writ
 							"name":    mcpServerName,
 							"version": mcpServerVersion,
 						},
-						"instructions": "MailboxBoy classifies and organizes personal email using a local StartLux decision model. Never send or delete email. Run sync/classify with apply=false (dry-run) first and confirm with the user before enabling apply=true or dump_to_gmail_spam.",
+						"instructions": "MailboxBoy classifies and organizes personal email using any Decision / System One compatible endpoint. Never send or delete email. Run sync/classify with apply=false (dry-run) first and confirm with the user before enabling apply=true or dump_to_gmail_spam.",
 					},
 				}); err != nil {
 					return err
@@ -415,7 +412,7 @@ func mcpTools() []mcpToolDef {
 	return []mcpToolDef{
 		{
 			Name:        "mailbox_status",
-			Description: "Inspect MailboxBoy configuration, mailbox backend connectivity (IMAP or standalone Gmail OAuth), local StartLux decision endpoint/model, taxonomy pack version, and SQLite classification stats. Never exposes secrets.",
+			Description: "Inspect MailboxBoy configuration, mailbox backend connectivity (IMAP or standalone Gmail OAuth), Decision / System One endpoint and model, taxonomy pack version, and SQLite classification stats. Never exposes secrets.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -456,7 +453,7 @@ func mcpTools() []mcpToolDef {
 		},
 		{
 			Name:        "mailbox_sync",
-			Description: "Classify recent, incremental, or date-ranged mailbox messages using the local StartLux decision model. Defaults to dry-run (apply=false); never modifies unread flags or deletes messages.",
+			Description: "Classify recent, incremental, or date-ranged mailbox messages using the configured Decision / System One endpoint. Defaults to dry-run (apply=false); never modifies unread flags or deletes messages.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{

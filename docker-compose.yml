@@ -1,5 +1,5 @@
 # Runtime files: ./config (taxonomy + optional OAuth for standalone) and ./data (SQLite).
-# Secrets stay on the host (.env for IMAP_* credentials / optional STARTLUX_API_KEY). Full steps: docs/deploy.md
+# Secrets stay on the host (.env for IMAP_* credentials / optional DECISION_API_KEY). Full steps: docs/deploy.md
 
 services:
   mailboxboy:
@@ -19,7 +19,7 @@ services:
       MAILBOXBOY_DATA_DIR: /data
       MAILBOXBOY_LISTEN: ":8080"
       MAILBOXBOY_POLL: "5s"
-      STARTLUX_ENDPOINT: "http://host.docker.internal:8000/v1/systemone"
+      # Set DECISION_ENDPOINT in .env (e.g. http://host.docker.internal:8000/v1/systemone for a host-local server)
       TZ: ${TZ:-UTC}
       # Mode: standalone (Gmail OAuth) | imap | auto (default auto)
       # MAILBOXBOY_MODE: imap

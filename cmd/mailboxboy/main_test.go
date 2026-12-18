@@ -178,7 +178,9 @@ func TestCLIIMAPModeEndToEnd(t *testing.T) {
 	t.Setenv("IMAP_PASS", "app-secret")
 	t.Setenv("IMAP_TLS", "insecure")
 	t.Setenv("IMAP_LABEL_MODE", "auto")
-	t.Setenv("STARTLUX_ENDPOINT", jevSrv.URL)
+	t.Setenv("DECISION_ENDPOINT", jevSrv.URL)
+	t.Setenv("DECISION_API_KEY", "")
+	t.Setenv("STARTLUX_ENDPOINT", "")
 	t.Setenv("STARTLUX_API_KEY", "")
 	t.Setenv("TYPESAFE_API_KEY", "")
 

@@ -129,9 +129,12 @@ func TestMCPServerEndToEnd(t *testing.T) {
 	t.Setenv("IMAP_PASS", "super-secret-imap-pass")
 	t.Setenv("IMAP_TLS", "insecure")
 	t.Setenv("IMAP_LABEL_MODE", "move")
-	t.Setenv("STARTLUX_ENDPOINT", decSrv.URL)
-	t.Setenv("STARTLUX_API_KEY", "super-secret-api-key")
-	t.Setenv("STARTLUX_MODEL", "startlux-test")
+	t.Setenv("DECISION_ENDPOINT", decSrv.URL)
+	t.Setenv("DECISION_API_KEY", "super-secret-api-key")
+	t.Setenv("DECISION_MODEL", "decision-test")
+	t.Setenv("STARTLUX_ENDPOINT", "")
+	t.Setenv("STARTLUX_API_KEY", "")
+	t.Setenv("STARTLUX_MODEL", "")
 
 	// 4. Drive MCP stdio session through full agent workflow.
 	requests := []string{
@@ -182,7 +185,7 @@ func TestMCPServerEndToEnd(t *testing.T) {
 	if err := json.Unmarshal([]byte(statusText), &st); err != nil {
 		t.Fatalf("status json: %v\n%s", err, statusText)
 	}
-	if !st.BackendConnected || !st.DecisionAPIKeySet || st.Taxonomy == nil || st.Taxonomy.SpamDumpToSpam {
+	if !st.BackendConnected || !st.DecisionAPIKeySet || st.DecisionModel != "decision-test" || st.Taxonomy == nil || st.Taxonomy.SpamDumpToSpam {
 		t.Fatalf("unexpected status: %+v", st)
 	}
 
@@ -322,16 +325,24 @@ func TestStatusRedactsDecisionEndpointCredentials(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("MAILBOXBOY_CONFIG_DIR", tmp)
 	t.Setenv("MAILBOXBOY_DATA_DIR", tmp)
+	t.Setenv("DECISION_ENDPOINT", "")
+	t.Setenv("DECISION_MODEL", "")
+	t.Setenv("DECISION_API_KEY", "")
+	t.Setenv("STARTLUX_ENDPOINT", "")
+	t.Setenv("STARTLUX_MODEL", "")
+	t.Setenv("STARTLUX_API_KEY", "")
 	t.Setenv("TYPESAFE_ENDPOINT", "")
+	t.Setenv("TYPESAFE_API_KEY", "")
 
 	const request = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mailbox_status","arguments":{"check_backend":false}}}`
 	for _, tc := range []struct{ name, endpoint, want string }{
 		{"credentials", "http://user:secret@127.0.0.1:8000/v1/systemone", "http://127.0.0.1:8000/v1/systemone"},
+		{"decisions path", "https://user:secret@decision.example/v1/decisions", "https://decision.example/v1/decisions"},
 		{"malformed URL", "http://user:secret@127.0.0.1:bad/v1/systemone", "(invalid endpoint)"},
 		{"empty uses default", "", typesafe.DefaultEndpoint},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("STARTLUX_ENDPOINT", tc.endpoint)
+			t.Setenv("DECISION_ENDPOINT", tc.endpoint)
 			var out bytes.Buffer
 			if err := serveMCP(context.Background(), "imap", strings.NewReader(request), &out); err != nil {
 				t.Fatal(err)

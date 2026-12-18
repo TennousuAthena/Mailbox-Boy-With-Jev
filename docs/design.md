@@ -1,6 +1,6 @@
 # Design
 
-MailboxBoy is an **agent-first, local-first personal mail classifier** written in Go. A local [StartLux-Decision](https://github.com/StartLuxLabs/StartLux-Decision) server evaluates calibrated safety and category probabilities from a schema-validated JSON state; deterministic Go policy owns thresholds, owner vetoes, review routing, and mailbox writes.
+MailboxBoy is an **agent-first personal mail classifier** written in Go. Any **Decision / System One** (`/v1/decisions` or `/v1/systemone`) compatible endpoint evaluates calibrated safety and category probabilities from a schema-validated JSON state; deterministic Go policy owns thresholds, owner vetoes, review routing, and mailbox writes.
 
 ## Goals
 
@@ -8,7 +8,7 @@ MailboxBoy is an **agent-first, local-first personal mail classifier** written i
 - Work with **any standard email provider** via zero-OAuth **IMAP** (Gmail, QQ, 163/126, iCloud, Fastmail, Proton Bridge, self-hosted) as well as **standalone Gmail API OAuth**
 - Keep the taxonomy in YAML so humans or AI agents can tune labels without touching code
 - Extract email authentication & delivery signals (`SPF`/`DKIM`/`DMARC`, alignment, ESP, forwarding, link domains) and clean HTML DOM text to eliminate phishing false positives
-- Run entirely locally with **StartLux-Decision / oMLX** (`http://127.0.0.1:8000/v1/systemone`) — mail never needs to leave your machine
+- Work with **any Decision / System One API** (`/v1/decisions` or `/v1/systemone`), whether self-hosted locally (so mail never leaves your machine) or hosted remotely
 - Expose both a **built-in MCP stdio server (`mailboxboy mcp`)** and **`--json` CLI** for seamless AI agent operation
 - Never commit credentials, tokens, or personal mailbox data
 
@@ -28,7 +28,7 @@ flowchart TD
   yaml["taxonomy.yaml"] --> pack["Pack version hash"]
   pack --> build
   build --> schema["JSON Schema validate"]
-  schema --> dec["Local StartLux-Decision / oMLX (:8000/v1/systemone)"]
+  schema --> dec["Decision / System One API (/v1/decisions or /v1/systemone)"]
   dec --> pol["policy.Decide (safety gate + veto + labels + review)"]
   pol --> db[("SQLite mailbox.db")]
   pol -->|ApplyBatch / UID COPY| inbox
@@ -46,7 +46,7 @@ flowchart TD
 | `internal/taxonomy` | YAML document, validation, SHA-256 pack version hash |
 | `internal/classify` | Compact 5Q (`choice`) and full 13Q (`noul`/`score`) request builder & runner |
 | `internal/policy` | Deterministic safety gate, owner veto, multi-label & score mapping, review fallback |
-| `internal/typesafe` | StartLux `/v1/systemone` HTTP client, retries, JSON Schema validation |
+| `internal/typesafe` | Decision / System One (`/v1/decisions`, `/v1/systemone`) HTTP client, retries, JSON Schema validation |
 | `internal/store` | SQLite classification cache + per-backend sync cursors (`history_id`, `imap_cursor:...`) |
 | `internal/config` | XDG paths, mode resolution, IMAP config, tuning env vars, dotenv |
 
@@ -55,7 +55,7 @@ flowchart TD
 1. **Ingest** — Fetch raw RFC822 via `BODY.PEEK[]` (IMAP, unread preserved) or `messages.get format=raw` (Gmail API); skip messages already in Spam.
 2. **Parse & Feature Extraction** — Decode MIME charsets (`Windows-1252`, `GB2312/GBK/GB18030`, `Big5`), render HTML DOM to clean readable text (default `rendered`, configurable to `text` or `raw_html`), and extract structured `email.auth` signals (`spf`, `dkim`, `dmarc`, `dkim_pass_domains`, `dkim_from_aligned`, `return_path_domain`, `reply_to_mismatch`, `sending_service`, `forwarded_via`, `link_domains`, `has_aligned_link`).
 3. **Question Pack** —
-   - **`compact` (default, ~4× faster on bidirectional Instant models):** 5 questions (`safety.spam`, `safety.fraud`, `choice.category`, `label.needs_reply`, `scale.notice_level`), omitting redundant `state.taxonomy` and duplicate `snippet`.
+   - **`compact` (default, ~4× faster):** 5 questions (`safety.spam`, `safety.fraud`, `choice.category`, `label.needs_reply`, `scale.notice_level`), omitting redundant `state.taxonomy` and duplicate `snippet`.
    - **`full`:** 13 independent `noul`/`score` questions referencing `state.taxonomy`.
 4. **Validate** — Every outgoing request is validated against `schemas/systemone-request.v1.json`.
 5. **Policy Gate** — Deterministic Go rules decide final labels, spam routing, and review flags.
@@ -78,7 +78,7 @@ Safety rules and spam-dump flags can be toggled via CLI (`mailboxboy safety spam
 When syncing multiple messages in IMAP mode, `sync` runs a 3-stage streaming pipeline:
 
 1. **Batch Fetcher** — Prefetches 16 messages per `UID FETCH <set> BODY.PEEK[]` round-trip (reusing selected mailbox state).
-2. **Parallel Classifiers** — `MAILBOXBOY_CONCURRENCY` (default `8`) workers stream requests continuously to local StartLux/oMLX with zero chunk-barrier stalls.
+2. **Parallel Classifiers** — `MAILBOXBOY_CONCURRENCY` (default `8`) workers stream requests continuously to the decision endpoint with zero chunk-barrier stalls.
 3. **Batch Applier & Persister** — Groups label writes into one `UID COPY <uidSet> <label>` per label on Gmail IMAP and checkpoints immediately to SQLite for clean resumability.
 
 ## Pack Version & Resumability
@@ -91,6 +91,6 @@ MailboxBoy embeds a zero-dependency JSON-RPC 2.0 MCP server over stdio (`stdin`/
 
 ## Privacy & Secret Hygiene
 
-- With local StartLux-Decision / oMLX on `127.0.0.1:8000`, email contents never leave your host.
+- Pointing `DECISION_ENDPOINT` at a self-hosted local Decision / System One endpoint keeps email contents completely on your host.
 - Secrets (`.env`, `credentials.json`, `token.json`) and local state (`mailbox.db`) are gitignored and excluded from Docker images.
 - `status --json` and `mailbox_status` never emit passwords or API keys.

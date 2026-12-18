@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - Go 1.24+
-- A local [StartLux-Decision](https://github.com/StartLuxLabs/StartLux-Decision) / oMLX server listening on `http://127.0.0.1:8000` (compatible with `/v1/systemone`)
+- Any **Decision / System One** compatible server (`/v1/decisions` or `/v1/systemone`, local or remote)
 - Choose a mailbox mode:
   - **IMAP mode (`--mode imap`)**: IMAP server + username + App Password / 授权码 (no Google Cloud project required)
   - **Standalone mode (`--mode standalone`)**: A Google Cloud project with **Gmail API** enabled and an OAuth **Desktop** client JSON (`installed`)
@@ -26,7 +26,7 @@ Add your IMAP credentials to `.env`:
 ```bash
 MAILBOXBOY_MODE=imap
 IMAP_HOST=imap.gmail.com:993   # or imap.qq.com:993, imap.163.com:993, imap.mail.me.com:993, imap.fastmail.com:993
-IMAP_USER=you@gmail.com
+IMAP_USER=you@example.com
 IMAP_PASS=xxxx-xxxx-xxxx-xxxx  # Gmail App Password or provider 授权码
 # IMAP_LABEL_MODE=auto         # auto (Gmail multi-label / copy) | copy | move
 # IMAP_LABEL_PREFIX=           # optional folder prefix, e.g. MailboxBoy/
@@ -66,7 +66,7 @@ go run ./cmd/mailboxboy --mode standalone labels ensure
 
 ## First classification
 
-Dry-run (Jev is called; Gmail is **not** modified):
+Dry-run (decision endpoint is called; mailbox is **not** modified):
 
 ```bash
 go run ./cmd/mailboxboy sync --max 20
@@ -161,19 +161,20 @@ Changing descriptions changes the **pack version**; already-classified messages 
 | `review` | List `待复核`; `--id … --accept|--spam [--apply]` |
 | `eval` | Golden `.eml` report |
 
-`--dump-request` on `classify` prints the JSON posted to Jev (no network if you only dump).
+`--dump-request` on `classify` prints the JSON posted to the Decision / System One endpoint (no network if you only dump).
 
 ## Environment
 
 | Variable | Meaning |
 | --- | --- |
-| `STARTLUX_ENDPOINT` | Decision server URL (default `http://127.0.0.1:8000/v1/systemone`) |
-| `STARTLUX_API_KEY` | Optional Bearer token (required if server enforces auth, e.g. oMLX) |
-| `STARTLUX_MODEL` | Model ID to send (required on multi-model servers such as oMLX) |
-| `STARTLUX_THINK_MODE` | Optional AutoThink mode (`auto` \| `never` \| `always`) |
-| `STARTLUX_GATE` | Optional AutoThink confidence gate in `[0, 1]` |
-| `STARTLUX_THINK_BUDGET` | Optional max thought tokens |
-| `STARTLUX_TIMEOUT` | HTTP timeout for decision calls (default `180s`) |
+| `DECISION_ENDPOINT` | Decision / System One endpoint URL (`/v1/systemone` or `/v1/decisions`; default `http://127.0.0.1:8000/v1/systemone`). Legacy `STARTLUX_ENDPOINT` / `TYPESAFE_ENDPOINT` aliases also work. |
+| `DECISION_API_KEY` | Optional Bearer token (required if your endpoint enforces auth). Legacy `STARTLUX_API_KEY` / `TYPESAFE_API_KEY` aliases also work. |
+| `DECISION_MODEL` | Model ID to send (required on multi-model endpoints). Legacy `STARTLUX_MODEL` alias also works. |
+| `DECISION_THINK_MODE` | Optional think mode (`auto` \| `never` \| `always`). Legacy `STARTLUX_THINK_MODE` alias also works. |
+| `DECISION_GATE` | Optional confidence gate in `[0, 1]`. Legacy `STARTLUX_GATE` alias also works. |
+| `DECISION_THINK_BUDGET` | Optional max thought tokens. Legacy `STARTLUX_THINK_BUDGET` alias also works. |
+| `DECISION_MIX` | Optional readout mix in `[0, 1]`. Legacy `STARTLUX_MIX` alias also works. |
+| `DECISION_TIMEOUT` | HTTP timeout for decision calls (default `180s`). Legacy `STARTLUX_TIMEOUT` alias also works. |
 | `MAILBOXBOY_MODE` | `standalone` \| `imap` \| `auto` (default `auto`) |
 | `MAILBOXBOY_PACK_MODE` | `compact` (default, 5Q `choice` ~4× faster) \| `full` (13Q per-label `noul`) |
 | `MAILBOXBOY_CONCURRENCY` | Parallel classification workers in `sync` (default `8`) |

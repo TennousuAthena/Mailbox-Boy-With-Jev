@@ -70,17 +70,24 @@ func TestSystemOneRetryAndParse(t *testing.T) {
 }
 
 func TestStartLuxLocalDefaultsAndControls(t *testing.T) {
-	t.Setenv("STARTLUX_ENDPOINT", "")
 	t.Setenv("DECISION_ENDPOINT", "")
+	t.Setenv("STARTLUX_ENDPOINT", "")
 	t.Setenv("TYPESAFE_ENDPOINT", "")
-	t.Setenv("STARTLUX_API_KEY", "")
 	t.Setenv("DECISION_API_KEY", "")
+	t.Setenv("STARTLUX_API_KEY", "")
 	t.Setenv("TYPESAFE_API_KEY", "")
+	t.Setenv("DECISION_MODEL", "")
 	t.Setenv("STARTLUX_MODEL", "")
+	t.Setenv("DECISION_THINK_MODE", "")
 	t.Setenv("STARTLUX_THINK_MODE", "")
+	t.Setenv("DECISION_GATE", "")
 	t.Setenv("STARTLUX_GATE", "")
+	t.Setenv("DECISION_THINK_BUDGET", "")
 	t.Setenv("STARTLUX_THINK_BUDGET", "")
+	t.Setenv("DECISION_MIX", "")
 	t.Setenv("STARTLUX_MIX", "")
+	t.Setenv("DECISION_TIMEOUT", "")
+	t.Setenv("STARTLUX_TIMEOUT", "")
 
 	c, err := NewClient()
 	if err != nil {
@@ -158,5 +165,39 @@ func TestStartLuxLocalDefaultsAndControls(t *testing.T) {
 	}
 	if resp.Model != "StartLux-Decision-v1.1-4B-AutoThink" {
 		t.Fatalf("resp.Model = %q", resp.Model)
+	}
+}
+
+func TestDecisionGenericEnvVars(t *testing.T) {
+	t.Setenv("DECISION_ENDPOINT", "https://decision.example/v1/decisions")
+	t.Setenv("STARTLUX_ENDPOINT", "http://127.0.0.1:8000/v1/systemone")
+	t.Setenv("DECISION_MODEL", "decision-model-1")
+	t.Setenv("STARTLUX_MODEL", "legacy-model")
+	t.Setenv("DECISION_API_KEY", "decision-secret")
+	t.Setenv("STARTLUX_API_KEY", "legacy-secret")
+	t.Setenv("DECISION_THINK_MODE", "never")
+	t.Setenv("DECISION_GATE", "0.6")
+	t.Setenv("DECISION_THINK_BUDGET", "256")
+	t.Setenv("DECISION_MIX", "0.5")
+	t.Setenv("DECISION_TIMEOUT", "45s")
+
+	c, err := NewClient()
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	if c.Endpoint != "https://decision.example/v1/decisions" {
+		t.Fatalf("endpoint = %q", c.Endpoint)
+	}
+	if c.Model != "decision-model-1" {
+		t.Fatalf("model = %q", c.Model)
+	}
+	if c.APIKey != "decision-secret" {
+		t.Fatalf("api key = %q", c.APIKey)
+	}
+	if c.ThinkMode != "never" || c.Gate == nil || *c.Gate != 0.6 || c.ThinkBudget == nil || *c.ThinkBudget != 256 || c.Mix == nil || *c.Mix != 0.5 {
+		t.Fatalf("unexpected client controls: %+v", c)
+	}
+	if c.HTTPClient.Timeout.String() != "45s" {
+		t.Fatalf("timeout = %v", c.HTTPClient.Timeout)
 	}
 }

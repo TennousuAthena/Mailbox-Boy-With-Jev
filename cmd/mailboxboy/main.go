@@ -78,7 +78,7 @@ func run(args []string) error {
 
 func usage() string {
 	return strings.TrimSpace(`
-MailboxBoy — personal mail classifier using a local StartLux decision model.
+MailboxBoy — personal mail classifier for any Decision / System One compatible endpoint.
 
 Modes:
   standalone  Google Gmail API with Desktop OAuth (credentials.json + token.json)
@@ -106,15 +106,15 @@ Usage:
   mailboxboy [--mode standalone|imap] serve [--listen ADDR] [--poll DURATION] [--apply|--no-apply] [--max N] [--topic TOPIC] [--idle|--no-idle]
   mailboxboy [--mode standalone|imap] mcp          # stdio Model Context Protocol server for AI agents
 
-Decision model (StartLux-Decision, default http://127.0.0.1:8000/v1/systemone):
-  STARTLUX_ENDPOINT         decision server URL (default http://127.0.0.1:8000/v1/systemone)
-  STARTLUX_API_KEY          optional Bearer token (required if server enforces auth, e.g. oMLX)
-  STARTLUX_MODEL            model ID to send (required for multi-model servers like oMLX)
-  STARTLUX_THINK_MODE       optional auto | never | always (omit to use server default)
-  STARTLUX_GATE             optional AutoThink gate in [0, 1]
-  STARTLUX_THINK_BUDGET     optional max thought tokens
-  STARTLUX_MIX              optional AutoThink readout mix in [0, 1]
-  STARTLUX_TIMEOUT          HTTP timeout (default 180s)
+Decision / System One API (supports /v1/systemone and /v1/decisions; legacy STARTLUX_* / TYPESAFE_* aliases also work):
+  DECISION_ENDPOINT         decision endpoint URL (default http://127.0.0.1:8000/v1/systemone)
+  DECISION_API_KEY          optional Bearer token (required if your endpoint enforces auth)
+  DECISION_MODEL            model ID to send (required on multi-model endpoints)
+  DECISION_THINK_MODE       optional auto | never | always (omit to use server default)
+  DECISION_GATE             optional confidence gate in [0, 1]
+  DECISION_THINK_BUDGET     optional max thought tokens
+  DECISION_MIX              optional readout mix in [0, 1]
+  DECISION_TIMEOUT          HTTP timeout (default 180s)
 
 Environment:
   MAILBOXBOY_MODE           standalone | imap | auto (default auto)

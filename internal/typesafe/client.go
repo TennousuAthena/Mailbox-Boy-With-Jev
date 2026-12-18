@@ -64,28 +64,49 @@ func NormalizeEndpoint(raw string) string {
 	return raw
 }
 
-func firstNonEmptyEnv(keys ...string) string {
+func firstNonEmptyEnvWithName(keys ...string) (string, string) {
 	for _, k := range keys {
 		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
-			return v
+			return k, v
 		}
 	}
-	return ""
+	return "", ""
+}
+
+func firstNonEmptyEnv(keys ...string) string {
+	_, v := firstNonEmptyEnvWithName(keys...)
+	return v
+}
+
+// ResolveRawEndpoint returns the configured decision endpoint from environment
+// variables without normalizing or falling back to DefaultEndpoint.
+func ResolveRawEndpoint() string {
+	return firstNonEmptyEnv("DECISION_ENDPOINT", "STARTLUX_ENDPOINT", "TYPESAFE_ENDPOINT")
+}
+
+// ResolveModel returns the configured decision model ID, falling back to DefaultModel.
+func ResolveModel() string {
+	if model := firstNonEmptyEnv("DECISION_MODEL", "STARTLUX_MODEL"); model != "" {
+		return model
+	}
+	return DefaultModel
+}
+
+// ResolveAPIKey returns the configured Bearer token for the decision endpoint, if any.
+func ResolveAPIKey() string {
+	return firstNonEmptyEnv("DECISION_API_KEY", "STARTLUX_API_KEY", "TYPESAFE_API_KEY")
 }
 
 func NewClient() (*Client, error) {
-	endpoint := NormalizeEndpoint(firstNonEmptyEnv("STARTLUX_ENDPOINT", "DECISION_ENDPOINT", "TYPESAFE_ENDPOINT"))
-	model := firstNonEmptyEnv("STARTLUX_MODEL", "DECISION_MODEL")
-	if model == "" {
-		model = DefaultModel
-	}
-	apiKey := firstNonEmptyEnv("STARTLUX_API_KEY", "DECISION_API_KEY", "TYPESAFE_API_KEY")
+	endpoint := NormalizeEndpoint(ResolveRawEndpoint())
+	model := ResolveModel()
+	apiKey := ResolveAPIKey()
 
 	timeout := 180 * time.Second
-	if raw := strings.TrimSpace(os.Getenv("STARTLUX_TIMEOUT")); raw != "" {
+	if key, raw := firstNonEmptyEnvWithName("DECISION_TIMEOUT", "STARTLUX_TIMEOUT"); raw != "" {
 		d, err := time.ParseDuration(raw)
 		if err != nil {
-			return nil, fmt.Errorf("invalid STARTLUX_TIMEOUT %q: %w", raw, err)
+			return nil, fmt.Errorf("invalid %s %q: %w", key, raw, err)
 		}
 		timeout = d
 	}
@@ -94,28 +115,28 @@ func NewClient() (*Client, error) {
 		Endpoint:   endpoint,
 		Model:      model,
 		APIKey:     apiKey,
-		ThinkMode:  strings.TrimSpace(os.Getenv("STARTLUX_THINK_MODE")),
+		ThinkMode:  firstNonEmptyEnv("DECISION_THINK_MODE", "STARTLUX_THINK_MODE"),
 		HTTPClient: &http.Client{Timeout: timeout},
 		Retry:      DefaultRetryPolicy(),
 	}
-	if raw := strings.TrimSpace(os.Getenv("STARTLUX_GATE")); raw != "" {
+	if key, raw := firstNonEmptyEnvWithName("DECISION_GATE", "STARTLUX_GATE"); raw != "" {
 		v, err := strconv.ParseFloat(raw, 64)
 		if err != nil {
-			return nil, fmt.Errorf("invalid STARTLUX_GATE %q: %w", raw, err)
+			return nil, fmt.Errorf("invalid %s %q: %w", key, raw, err)
 		}
 		c.Gate = &v
 	}
-	if raw := strings.TrimSpace(os.Getenv("STARTLUX_THINK_BUDGET")); raw != "" {
+	if key, raw := firstNonEmptyEnvWithName("DECISION_THINK_BUDGET", "STARTLUX_THINK_BUDGET"); raw != "" {
 		v, err := strconv.Atoi(raw)
 		if err != nil {
-			return nil, fmt.Errorf("invalid STARTLUX_THINK_BUDGET %q: %w", raw, err)
+			return nil, fmt.Errorf("invalid %s %q: %w", key, raw, err)
 		}
 		c.ThinkBudget = &v
 	}
-	if raw := strings.TrimSpace(os.Getenv("STARTLUX_MIX")); raw != "" {
+	if key, raw := firstNonEmptyEnvWithName("DECISION_MIX", "STARTLUX_MIX"); raw != "" {
 		v, err := strconv.ParseFloat(raw, 64)
 		if err != nil {
-			return nil, fmt.Errorf("invalid STARTLUX_MIX %q: %w", raw, err)
+			return nil, fmt.Errorf("invalid %s %q: %w", key, raw, err)
 		}
 		c.Mix = &v
 	}

@@ -20,7 +20,7 @@ mail.ParseEML (charset decode + HTML DOM renderer + SPF/DKIM/DMARC/ESP/link auth
 classify.BuildRequest (compact 5Q choice pack or full 13Q noul pack, schema-validated)
    │
    ▼
-Local StartLux-Decision / oMLX  (POST /v1/systemone)
+Decision / System One API  (POST /v1/systemone or /v1/decisions)
    │  returns calibrated probabilities (noul / choice / score)
    ▼
 policy.Decide (deterministic Go gate: safety first → owner veto → life labels → review fallback)
@@ -32,9 +32,9 @@ policy.Decide (deterministic Go gate: safety first → owner veto → life label
 ### Hard Invariants You Can Rely On (and Must Enforce)
 1. **No Send / No Delete:** MailboxBoy never sends email and never permanently deletes messages.
 2. **Unread Preservation:** IMAP fetches always use `BODY.PEEK[]` (`\Seen` is never modified).
-3. **Deterministic Policy Ownership:** The local model never receives raw mailbox write instructions. Go code evaluates thresholds, owner vetoes (`known_senders`, `campus_domains`), and review routing.
+3. **Deterministic Policy Ownership:** The decision model never receives raw mailbox write instructions. Go code evaluates thresholds, owner vetoes (`known_senders`, `campus_domains`), and review routing.
 4. **Resumable & Idempotent:** Every classified message is cached in SQLite under `effective_pack_version` (`<sha256[:16]>` or `<sha256[:16]>:compact`). Re-running `sync` skips already-classified messages automatically; editing `taxonomy.yaml` changes `pack_version` and selectively reclassifies on next sync.
-5. **Secret Hygiene:** Never print, copy into git, or echo `.env`, `IMAP_PASS`, `STARTLUX_API_KEY`, `TYPESAFE_API_KEY`, `credentials.json`, or `token.json`. `mailbox_status` / `status --json` intentionally redact secrets and only report booleans like `decision_api_key_set`.
+5. **Secret Hygiene:** Never print, copy into git, or echo `.env`, `IMAP_PASS`, `DECISION_API_KEY`, `STARTLUX_API_KEY`, `TYPESAFE_API_KEY`, `credentials.json`, or `token.json`. `mailbox_status` / `status --json` intentionally redact secrets and only report booleans like `decision_api_key_set`.
 
 ---
 
@@ -48,11 +48,10 @@ go build -o ./bin/mailboxboy ./cmd/mailboxboy
 ```
 (Or `make build`.) Confirm Go tests pass if modifying code: `make test`.
 
-### Step 2: Verify Local StartLux-Decision Server
-Default endpoint: `http://127.0.0.1:8000/v1/systemone`.
-- Check reachability (e.g. `GET http://127.0.0.1:8000/v1/models` or ask the user for their port/model).
-- Multi-model servers such as **oMLX** require `STARTLUX_MODEL` (exact model ID) and usually `STARTLUX_API_KEY` (Bearer token) in `.env`.
-- Single-model StartLux servers work with `STARTLUX_ENDPOINT` alone (no key required).
+### Step 2: Configure Decision / System One Endpoint
+Default endpoint if omitted: `http://127.0.0.1:8000/v1/systemone`. Both `/v1/systemone` and `/v1/decisions` paths are supported (bare base URLs automatically append `/v1/systemone`; explicit paths are preserved as-is).
+- Ask the user for their `DECISION_ENDPOINT`, `DECISION_MODEL`, and whether Bearer auth (`DECISION_API_KEY`) is required.
+- Multi-model endpoints require an exact `DECISION_MODEL` ID; single-model endpoints can work with `DECISION_ENDPOINT` alone (legacy `STARTLUX_*` / `TYPESAFE_*` env aliases remain supported).
 
 ### Step 3: Select Backend Mode & Credentials
 
@@ -71,9 +70,9 @@ IMAP_HOST=imap.gmail.com:993
 IMAP_USER=you@example.com
 IMAP_PASS=xxxx-xxxx-xxxx-xxxx
 
-STARTLUX_ENDPOINT=http://127.0.0.1:8000/v1/systemone
-STARTLUX_MODEL=<your-local-model-id>
-# STARTLUX_API_KEY=<optional-bearer-token>
+DECISION_ENDPOINT=http://127.0.0.1:8000/v1/systemone
+DECISION_MODEL=<your-decision-model-id>
+# DECISION_API_KEY=<optional-bearer-token>
 ```
 
 ### Step 4: Initialize Taxonomy in Safe Tag-Only Mode
@@ -86,7 +85,7 @@ STARTLUX_MODEL=<your-local-model-id>
 Verify from JSON output:
 - `backend_connected == true`
 - `taxonomy.spam_dump_to_spam == false` and `taxonomy.fraud_dump_to_spam == false`
-- `decision_endpoint` and `decision_model` match the running local server
+- `decision_endpoint` and `decision_model` match the configured Decision / System One endpoint
 
 ### Step 5: Dry-Run First & Inspect Quality
 ```bash
@@ -159,11 +158,11 @@ Diagnostic logs always write to `stderr`; structured JSON writes cleanly to `std
 
 ## 5. Performance & Throughput Engineering Notes
 
-- **3-Stage IMAP Batch Pipeline:** When syncing >1 message over IMAP, MailboxBoy automatically pipelines `FetchBatch(16)` (`UID FETCH BODY.PEEK[]`) → `N` parallel classifier workers → grouped `ApplyBatch(8)` (one `UID COPY` per label on Gmail). This eliminates WAN IMAP round-trip stalls and keeps the local GPU near 100% utilization.
-- **Instant Models vs Packing Multiple Emails:** StartLux `Instant` models use bidirectional attention without cross-question KV sharing. **Compact mode (`MAILBOXBOY_PACK_MODE=compact`, default)** collapses mutually exclusive life categories into a single `choice.category` pass (5 questions instead of 13, ~4× faster) and drops redundant `snippet` when `body_text` is present. Do not concatenate multiple unrelated emails into one `state`.
+- **3-Stage IMAP Batch Pipeline:** When syncing >1 message over IMAP, MailboxBoy automatically pipelines `FetchBatch(16)` (`UID FETCH BODY.PEEK[]`) → `N` parallel classifier workers → grouped `ApplyBatch(8)` (one `UID COPY` per label on Gmail). This eliminates WAN IMAP round-trip stalls and keeps your decision backend saturated.
+- **Compact Pack vs Packing Multiple Emails:** **Compact mode (`MAILBOXBOY_PACK_MODE=compact`, default)** collapses mutually exclusive life categories into a single `choice.category` pass (5 questions instead of 13, ~4× faster) and drops redundant `snippet` when `body_text` is present. Do not concatenate multiple unrelated emails into one `state`.
 - **Large Historical Backfills (e.g. 60+ days):**
-  - Throughput on local MLX is roughly linear in total input tokens.
-  - To speed up multi-thousand-message backfills: lower `MAILBOXBOY_BODY_MAX_CHARS=1500` (~1.6× faster with minimal accuracy impact) or temporarily point `STARTLUX_MODEL` to a smaller `0.8B-Instant` model (~3–4× faster), then switch back to `4B-Instant` for `serve`.
+  - Classification latency scales roughly linearly with input token count.
+  - To speed up multi-thousand-message backfills: lower `MAILBOXBOY_BODY_MAX_CHARS=1500` (~1.6× faster with minimal accuracy impact) or temporarily point `DECISION_MODEL` to a smaller/faster model, then switch back for steady-state `serve`.
 
 ---
 
@@ -171,8 +170,8 @@ Diagnostic logs always write to `stderr`; structured JSON writes cleanly to `std
 
 | Symptom | Cause & Fix |
 | --- | --- |
-| `401 Unauthorized` from local `:8000` | Set `STARTLUX_API_KEY` in `.env` (required by oMLX when auth is enabled). |
-| `model not found` from oMLX | Query `GET http://127.0.0.1:8000/v1/models` and set exact `STARTLUX_MODEL` in `.env`. |
+| `401 Unauthorized` from decision endpoint | Set `DECISION_API_KEY` in `.env` (required when your endpoint enforces Bearer auth). |
+| `model not found` from decision endpoint | Verify available model IDs on your endpoint (e.g. `GET <base>/v1/models`) and set exact `DECISION_MODEL` in `.env`. |
 | Gmail IMAP login fails | Enable 2FA on the Google account and generate a 16-character **App Password** for `IMAP_PASS`. |
 | NetEase 163 / 126 `Unsafe Login` | Use the provider's IMAP 授权码; MailboxBoy automatically sends RFC 2971 `ID` after login. |
 | High fraud false positives on banks/forwarding | Ensure `MAILBOXBOY_INCLUDE_AUTH=true` and `MAILBOXBOY_BODY_MODE=rendered` (both default). Add trusted institutional domains to `owner.campus_domains` or `owner.known_senders`. |
