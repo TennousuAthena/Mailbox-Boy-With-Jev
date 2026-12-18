@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1166,5 +1167,147 @@ func TestIMAPStripMoveModeDoesNotDuplicateReturnedInboxOriginal(t *testing.T) {
 	}
 	if n := env.countMessages(t, config.ReviewLabel); n != 1 {
 		t.Fatalf("待复核 count = %d, want 1 (must remain intact on ambiguity)", n)
+	}
+}
+
+func TestEncodeMUTF7(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"INBOX", "INBOX"},
+		{"Work/Urgent", "Work/Urgent"},
+		{"R&D", "R&-D"},
+		{"校园", "&aCFW7Q-"},
+		{"通知/重要", "&kBp35Q-/&kc2JgQ-"},
+		{"待复核", "&X4VZDWg4-"},
+	} {
+		if got := encodeMUTF7(tc.in); got != tc.want {
+			t.Fatalf("encodeMUTF7(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestIMAPGmailConditionalStripByXGMMSGID(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	var (
+		mu       sync.Mutex
+		expunged = map[string][]string{}
+	)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_, _ = fmt.Fprint(conn, "* OK Gimap ready for requests\r\n")
+				sc := bufio.NewScanner(conn)
+				selected := ""
+				for sc.Scan() {
+					line := sc.Text()
+					parts := strings.SplitN(line, " ", 3)
+					if len(parts) < 2 {
+						continue
+					}
+					tag, cmd := parts[0], strings.ToUpper(parts[1])
+					rest := ""
+					if len(parts) == 3 {
+						rest = parts[2]
+					}
+					switch cmd {
+					case "LOGIN":
+						_, _ = fmt.Fprintf(conn, "%s OK Success\r\n", tag)
+					case "CAPABILITY":
+						_, _ = fmt.Fprint(conn, "* CAPABILITY IMAP4rev1 UNSELECT IDLE ID X-GM-EXT-1 UIDPLUS MOVE SPECIAL-USE\r\n")
+						_, _ = fmt.Fprintf(conn, "%s OK Success\r\n", tag)
+					case "ID":
+						_, _ = fmt.Fprint(conn, "* ID (\"name\" \"GImap\")\r\n")
+						_, _ = fmt.Fprintf(conn, "%s OK Success\r\n", tag)
+					case "LIST":
+						_, _ = fmt.Fprint(conn, "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n")
+						_, _ = fmt.Fprint(conn, "* LIST (\\HasNoChildren) \"/\" \"Work\"\r\n")
+						_, _ = fmt.Fprint(conn, "* LIST (\\HasNoChildren) \"/\" \"Review\"\r\n")
+						_, _ = fmt.Fprint(conn, "* LIST (\\HasNoChildren \\Junk) \"/\" \"[Gmail]/Spam\"\r\n")
+						_, _ = fmt.Fprintf(conn, "%s OK Success\r\n", tag)
+					case "EXAMINE", "SELECT":
+						selected = strings.Trim(rest, `"`)
+						switch selected {
+						case "Review":
+							_, _ = fmt.Fprint(conn, "* 1 EXISTS\r\n* OK [UIDVALIDITY 20] UIDs valid\r\n")
+						case "Work":
+							_, _ = fmt.Fprint(conn, "* 2 EXISTS\r\n* OK [UIDVALIDITY 30] UIDs valid\r\n")
+						default:
+							_, _ = fmt.Fprint(conn, "* 2 EXISTS\r\n* OK [UIDVALIDITY 10] UIDs valid\r\n")
+						}
+						_, _ = fmt.Fprintf(conn, "%s OK [READ-WRITE] %s selected\r\n", tag, selected)
+					case "UID":
+						upper := strings.ToUpper(rest)
+						switch {
+						case strings.HasPrefix(upper, "FETCH") && strings.Contains(upper, "X-GM-MSGID"):
+							switch selected {
+							case "Review":
+								// Message with X-GM-MSGID 1000001 has both Review and Work (applied in Gmail Web; no local copy ref).
+								_, _ = fmt.Fprint(conn, "* 1 FETCH (X-GM-MSGID 1000001 UID 55 FLAGS (\\Seen))\r\n")
+							case "Work":
+								// Work has both 1000001 (UID 71, matches Review) and 1000002 (UID 72, no Review).
+								_, _ = fmt.Fprint(conn, "* 1 FETCH (X-GM-MSGID 1000001 UID 71 FLAGS ())\r\n")
+								_, _ = fmt.Fprint(conn, "* 2 FETCH (X-GM-MSGID 1000002 UID 72 FLAGS ())\r\n")
+							}
+							_, _ = fmt.Fprintf(conn, "%s OK Success\r\n", tag)
+						case strings.HasPrefix(upper, "STORE"):
+							_, _ = fmt.Fprintf(conn, "%s OK Success\r\n", tag)
+						case strings.HasPrefix(upper, "EXPUNGE"):
+							fields := strings.Fields(rest)
+							if len(fields) >= 2 {
+								mu.Lock()
+								expunged[selected] = append(expunged[selected], fields[1])
+								mu.Unlock()
+							}
+							_, _ = fmt.Fprintf(conn, "%s OK Success\r\n", tag)
+						default:
+							_, _ = fmt.Fprintf(conn, "%s OK\r\n", tag)
+						}
+					case "LOGOUT":
+						_, _ = fmt.Fprint(conn, "* BYE LOGOUT Requested\r\n")
+						_, _ = fmt.Fprintf(conn, "%s OK Good day\r\n", tag)
+						return
+					default:
+						_, _ = fmt.Fprintf(conn, "%s OK\r\n", tag)
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	ctx := context.Background()
+	c, err := New(ctx, config.IMAPConfig{
+		Host:      ln.Addr().String(),
+		User:      "me@gmail.com",
+		Pass:      "app-pass",
+		TLSMode:   "insecure",
+		LabelMode: "auto",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	// Neither Work nor Review has any local copy record; StripLabelWhere must match by X-GM-MSGID.
+	stripped, err := c.StripLabelWhere(ctx, "Work", "Review")
+	if err != nil {
+		t.Fatalf("StripLabelWhere(Work, Review) err = %v", err)
+	}
+	if stripped != 1 {
+		t.Fatalf("stripped = %d, want 1", stripped)
+	}
+	mu.Lock()
+	got := append([]string(nil), expunged["Work"]...)
+	mu.Unlock()
+	if len(got) != 1 || got[0] != "71" {
+		t.Fatalf("expunged UIDs in Work = %v, want [71] (only X-GM-MSGID 1000001)", got)
 	}
 }

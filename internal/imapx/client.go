@@ -1702,6 +1702,55 @@ func (c *Client) StripLabelWhere(ctx context.Context, removeName, amongName stri
 		filterAmong := amongBox != removeBox
 		amongIsInbox := filterAmong && strings.EqualFold(amongBox, c.cfg.Inbox)
 
+		// On Gmail (X-GM-EXT-1), match conditional strips directly via Gmail's
+		// native X-GM-MSGID message identifier so labels applied in Gmail Web/Mobile
+		// (without local copy records) match accurately and never rely on digests.
+		if filterAmong && c.caps.Has(capGmailExt) {
+			if !c.caps.Has(imap.CapUIDPlus) && !c.caps.Has(imap.CapIMAP4rev2) {
+				return fmt.Errorf("IMAP label removal unsupported: targeted expunge requires UIDPLUS or IMAP4rev2")
+			}
+			amongGM, removeGM, err := c.fetchGmailMsgIDPairLocked(ctx, amongBox, removeBox)
+			if err != nil {
+				return err
+			}
+			if len(amongGM.msgIDs) == 0 || len(removeGM.msgIDs) == 0 {
+				removed = 0
+				return nil
+			}
+			amongSet := make(map[uint64]bool, len(amongGM.msgIDs))
+			for _, gmID := range amongGM.msgIDs {
+				amongSet[gmID] = true
+			}
+			var copies []imap.UID
+			for uid, gmID := range removeGM.msgIDs {
+				if amongSet[gmID] {
+					copies = append(copies, uid)
+				}
+			}
+			if len(copies) == 0 {
+				removed = 0
+				return nil
+			}
+			sort.Slice(copies, func(i, j int) bool { return copies[i] < copies[j] })
+			selRemove, err := c.forceSelectLocked(removeBox, false)
+			if err != nil {
+				return err
+			}
+			if removeGM.uidValidity == 0 || selRemove.UIDValidity != removeGM.uidValidity {
+				return fmt.Errorf("%w: %s UIDVALIDITY mismatch during strip (%d -> %d)", mailbox.ErrCursorExpired, removeBox, removeGM.uidValidity, selRemove.UIDValidity)
+			}
+			if err := c.expungeUIDsLocked(imap.UIDSetNum(copies...)); err != nil {
+				return err
+			}
+			removedUIDs := make([]uint32, 0, len(copies))
+			for _, u := range copies {
+				removedUIDs = append(removedUIDs, uint32(u))
+			}
+			_ = c.copyRefs.DeleteFolderCopyRefsByDest(c.messageScope, removeBox, selRemove.UIDValidity, removedUIDs)
+			removed = len(copies)
+			return nil
+		}
+
 		var (
 			inboxDigestCount = make(map[[sha256.Size]byte]int)
 			inboxLiveDigests = make(map[CopyRefKey][sha256.Size]byte)
