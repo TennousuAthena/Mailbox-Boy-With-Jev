@@ -853,3 +853,73 @@ func TestIMAPDuplicateNoMessageIDDeliveriesTrackedIndependently(t *testing.T) {
 		t.Fatalf("after accepting delivery 2, 待复核 count = %d, want 0", n)
 	}
 }
+
+func TestIMAPConditionalStripRespectsPerDeliveryMembership(t *testing.T) {
+	env := startTestIMAP(t, true)
+	rawNoMsgID := "From: alerts@university.edu\r\n" +
+		"To: tester@example.com\r\n" +
+		"Subject: Duplicate Campus Notice\r\n" +
+		"Date: Fri, 18 Dec 2026 10:00:00 +0800\r\n" +
+		"Content-Type: text/plain; charset=UTF-8\r\n\r\n" +
+		"Identical campus notice without Message-ID.\r\n"
+	env.appendRaw(t, "INBOX", rawNoMsgID)
+	env.appendRaw(t, "INBOX", rawNoMsgID)
+
+	ctx := context.Background()
+	sharedRefs := newMemCopyRefStore()
+
+	c, err := New(ctx, config.IMAPConfig{
+		Host:      env.addr,
+		User:      "tester@example.com",
+		Pass:      "secret-pass",
+		TLSMode:   "insecure",
+		Inbox:     "INBOX",
+		LabelMode: "auto",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetCopyRefStore(sharedRefs, nil)
+
+	ids, _, err := c.ListRecentIDs(ctx, 10)
+	if err != nil || len(ids) != 2 {
+		t.Fatalf("ListRecentIDs = %v, %v", ids, err)
+	}
+	if err := c.EnsureLabels(ctx, []string{"校园", config.ReviewLabel}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Both identical deliveries receive 校园 and 待复核.
+	for _, id := range ids {
+		if err := c.Apply(ctx, id, mailbox.ApplyRequest{AddLabels: []string{"校园", config.ReviewLabel}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := env.countMessages(t, "校园"); n != 2 {
+		t.Fatalf("校园 count = %d, want 2", n)
+	}
+	if n := env.countMessages(t, config.ReviewLabel); n != 2 {
+		t.Fatalf("待复核 count = %d, want 2", n)
+	}
+
+	// Accept delivery 1: removes 待复核 only from delivery 1.
+	if err := c.Apply(ctx, ids[0], mailbox.ApplyRequest{RemoveLabels: []string{config.ReviewLabel}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := env.countMessages(t, config.ReviewLabel); n != 1 {
+		t.Fatalf("待复核 count after accept = %d, want 1", n)
+	}
+
+	// Conditional strip `校园 --if 待复核` must strip ONLY delivery 2; accepted delivery 1 MUST keep 校园.
+	stripped, err := c.StripLabelWhere(ctx, "校园", config.ReviewLabel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stripped != 1 {
+		t.Fatalf("stripped = %d, want 1", stripped)
+	}
+	if n := env.countMessages(t, "校园"); n != 1 {
+		t.Fatalf("校园 count after conditional strip = %d, want 1 (accepted delivery must survive)", n)
+	}
+}

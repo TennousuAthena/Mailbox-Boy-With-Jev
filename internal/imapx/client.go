@@ -1688,14 +1688,16 @@ func (c *Client) StripLabelWhere(ctx context.Context, removeName, amongName stri
 
 		var all imap.UIDSet
 		all.AddRange(1, 0)
-		readFolder := func(folder string) (map[imap.UID]messageIdentity, error) {
-			if _, err := c.selectLocked(folder, true); err != nil {
-				return nil, err
+		readFolder := func(folder string) (*imap.SelectData, map[imap.UID]messageIdentity, error) {
+			sel, err := c.selectLocked(folder, true)
+			if err != nil {
+				return nil, nil, err
 			}
-			return c.identitiesLocked(all)
+			ids, err := c.identitiesLocked(all)
+			return sel, ids, err
 		}
 		readDigests := func(folder string) (map[[sha256.Size]byte]bool, error) {
-			ids, err := readFolder(folder)
+			_, ids, err := readFolder(folder)
 			if err != nil {
 				return nil, err
 			}
@@ -1707,15 +1709,49 @@ func (c *Client) StripLabelWhere(ctx context.Context, removeName, amongName stri
 			}
 			return digests, nil
 		}
-		var among, inbox map[[sha256.Size]byte]bool
-		var err error
-		if amongBox != removeBox {
-			among, err = readDigests(amongBox)
-			if err != nil || len(among) == 0 {
+		var (
+			filterAmong           = amongBox != removeBox
+			amongSourceKeys       map[CopyRefKey]bool
+			amongUntrackedDigests map[[sha256.Size]byte]bool
+			amongTrackedDigests   map[[sha256.Size]byte]bool
+			inbox                 map[[sha256.Size]byte]bool
+		)
+		if filterAmong {
+			selAmong, amongIDs, err := readFolder(amongBox)
+			if err != nil {
 				return err
+			}
+			if len(amongIDs) == 0 {
+				removed = 0
+				return nil
+			}
+			amongRefs, err := c.copyRefs.ListFolderCopyRefs(c.messageScope, amongBox)
+			if err != nil {
+				return err
+			}
+			amongOwnerByUID := make(map[imap.UID]CopyRefKey, len(amongRefs))
+			for srcKey, r := range amongRefs {
+				if r.UIDValidity == selAmong.UIDValidity {
+					amongOwnerByUID[imap.UID(r.UID)] = srcKey
+				}
+			}
+			amongSourceKeys = make(map[CopyRefKey]bool)
+			amongUntrackedDigests = make(map[[sha256.Size]byte]bool)
+			amongTrackedDigests = make(map[[sha256.Size]byte]bool)
+			for uid, id := range amongIDs {
+				if id.deleted {
+					continue
+				}
+				if srcKey, tracked := amongOwnerByUID[uid]; tracked {
+					amongSourceKeys[srcKey] = true
+					amongTrackedDigests[id.digest] = true
+				} else {
+					amongUntrackedDigests[id.digest] = true
+				}
 			}
 		}
 		if !c.isGmail {
+			var err error
 			inbox, err = readDigests(c.cfg.Inbox)
 			if err != nil {
 				return err
@@ -1729,10 +1765,34 @@ func (c *Client) StripLabelWhere(ctx context.Context, removeName, amongName stri
 		if err != nil {
 			return err
 		}
+		removeRefs, err := c.copyRefs.ListFolderCopyRefs(c.messageScope, removeBox)
+		if err != nil {
+			return err
+		}
+		removeOwnerByUID := make(map[imap.UID]CopyRefKey, len(removeRefs))
+		for srcKey, r := range removeRefs {
+			if r.UIDValidity == selRemove.UIDValidity {
+				removeOwnerByUID[imap.UID(r.UID)] = srcKey
+			}
+		}
+		removeDigestCount := make(map[[sha256.Size]byte]int, len(ids))
+		for _, id := range ids {
+			removeDigestCount[id.digest]++
+		}
+
 		var copies, originals []imap.UID
 		for uid, id := range ids {
-			if among != nil && !among[id.digest] {
-				continue
+			if filterAmong {
+				srcKey, tracked := removeOwnerByUID[uid]
+				matched := false
+				if tracked && amongSourceKeys[srcKey] {
+					matched = true
+				} else if removeDigestCount[id.digest] == 1 && !amongTrackedDigests[id.digest] && amongUntrackedDigests[id.digest] {
+					matched = true
+				}
+				if !matched {
+					continue
+				}
 			}
 			if c.isGmail || inbox[id.digest] {
 				copies = append(copies, uid)

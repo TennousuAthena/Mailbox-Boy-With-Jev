@@ -51,7 +51,7 @@ On the laptop (after `auth` + `labels init`):
 mkdir -p config data
 cp .env.example .env   # then edit
 cp ~/.config/mailboxboy/{credentials.json,token.json,taxonomy.yaml} ./config/
-cp ~/.local/share/mailboxboy/mailbox.db ./data/   # optional
+cp ~/.local/share/mailboxboy/mailbox.db ./data/   # optional (stop local mailboxboy first)
 
 rsync -az --exclude '.git' --exclude '.env' ./ user@server:~/App/MailboxBoy/
 rsync -az .env user@server:~/App/MailboxBoy/.env
@@ -122,7 +122,7 @@ Keep `config/` and `data/` on the server; do not `--delete` them.
 ## Backup
 
 - `config/token.json` — re-auth if lost
-- `data/mailbox.db` — history cursor and review notes
+- `data/mailbox.db` — history cursor, review notes, and IMAP copy mappings. Stop MailboxBoy before copying `mailbox.db`, or take a consistent online snapshot with `sqlite3 data/mailbox.db ".backup data/mailbox.backup.db"` so no transaction is in flight.
 - `config/taxonomy.yaml` — your category text
 
 ## Logs and failure
