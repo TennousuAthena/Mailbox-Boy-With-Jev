@@ -55,16 +55,32 @@ Returns full `taxonomy.yaml` safety rules, owner hints, `pack_version`, `effecti
 ```
 
 ### 3. `mailbox_labels_manage` (Mutating)
-Manages `taxonomy.yaml` and remote labels/folders via `action`:
+Manages `taxonomy.yaml` categories/labels, owner hints, safety rules, and remote labels/folders via `action`. Starter categories are optional and fully customizable:
 
 | `action` | Key Parameters | Effect |
 | --- | --- | --- |
-| `init` | `force` (bool) | Create default `taxonomy.yaml` |
-| `ensure` | `mode` (optional) | Create missing labels/folders on the remote mailbox |
-| `add` | `id`, `name`, `description`, `gmail`, `type`, `threshold` | Add a user label |
-| `set` | `id`, optional `name`/`description`/`gmail`/`threshold` | Update a user label |
-| `disable` | `id` | Disable a user label |
+| `init` | `force` (bool), `empty` (bool) | Create `taxonomy.yaml` with optional starter categories, or `empty: true` for a blank slate (safety rules + owner only) |
+| `ensure` | `mode` (optional) | Create missing labels/folders on the remote mailbox for all enabled categories |
+| `add` | `name`, `description`, optional `id`/`gmail`/`type`/`threshold`/`standalone`/`score_confidence`/`levels` | Add a custom category/label (`gmail` defaults to `name`; `standalone: true` evaluates independently in compact mode) |
+| `set` | `id`, optional `name`/`description`/`gmail`/`threshold`/`enabled`/`standalone`/`score_confidence`/`levels` | Update an existing category/label |
+| `enable` | `id` | Re-enable a disabled category/label |
+| `disable` | `id` | Disable a category/label without deleting its definition |
+| `remove` | `id` | Delete a category/label from `taxonomy.yaml` |
+| `replace` | `labels` (array of label objects) | Atomically replace the entire category list with the user's chosen categories |
+| `owner` | optional `note`/`addresses`/`known_senders`/`campus_domains` | Update owner hints and auto-spam veto lists |
 | `safety` | `kind` (`spam`\|`fraud`), `enabled` (bool), `dump_to_gmail_spam` (bool) | Toggle safety rule or spam-dump behavior |
+
+Example (replace starter categories with a custom set):
+```json
+{
+  "action": "replace",
+  "labels": [
+    {"id": "finance", "name": "Finance", "description": "Banks, bills, invoices, receipts, and refunds."},
+    {"id": "work", "name": "Work", "description": "Colleagues, projects, and workplace tools."},
+    {"id": "action", "name": "Action Required", "description": "Requires an explicit reply or follow-up.", "standalone": true}
+  ]
+}
+```
 
 Example (enable safe tag-only backfill mode):
 ```json

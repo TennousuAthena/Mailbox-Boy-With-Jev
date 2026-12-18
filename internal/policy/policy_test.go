@@ -254,6 +254,49 @@ func TestCompactChoiceMultiLabelAndOther(t *testing.T) {
 	}
 }
 
+func TestSafetyOnlyAndCustomStandaloneLabels(t *testing.T) {
+	doc := mustDoc(t)
+	email := mail.Email{FromAddress: "hello@example.com"}
+
+	// Safety-only (0 enabled user labels): clean email must NOT be forced to 待复核.
+	safetyOnly := doc
+	safetyOnly.Labels = []taxonomy.Label{}
+	dec := policy.Decide(safetyOnly, email, &typesafe.Response{Answers: map[string]typesafe.Answer{
+		typesafe.QuestionSafetySpam:  noul(0.05),
+		typesafe.QuestionSafetyFraud: noul(0.02),
+	}})
+	if dec.NeedsReview || len(dec.Labels) != 0 {
+		t.Fatalf("safety-only clean email should not require review: %+v", dec)
+	}
+
+	// Custom standalone label fires independently alongside choice.category.
+	custom := doc
+	custom.Labels = []taxonomy.Label{
+		{ID: "clients", Enabled: true, Type: "noul", Name: "Clients", Gmail: "Clients", Threshold: 0.65, Description: "Client mail"},
+		{ID: "bills", Enabled: true, Type: "noul", Name: "Bills", Gmail: "Bills", Threshold: 0.65, Description: "Bills"},
+		{ID: "action_required", Enabled: true, Standalone: true, Type: "noul", Name: "Action", Gmail: "Action", Threshold: 0.70, Description: "Needs action"},
+	}
+	conf := 0.90
+	decCustom := policy.Decide(custom, email, &typesafe.Response{Answers: map[string]typesafe.Answer{
+		typesafe.QuestionSafetySpam:  noul(0.01),
+		typesafe.QuestionSafetyFraud: noul(0.01),
+		typesafe.QuestionChoiceCategory: {
+			Type:          "choice",
+			Choice:        "clients",
+			Confidence:    &conf,
+			Probabilities: map[string]float64{"clients": 0.85, "bills": 0.10, "other": 0.05},
+		},
+		"label.action_required": noul(0.88),
+	}})
+	got := map[string]bool{}
+	for _, l := range decCustom.Labels {
+		got[l] = true
+	}
+	if !got["Clients"] || !got["Action"] || decCustom.NeedsReview {
+		t.Fatalf("expected Clients + Action without review, got %+v", decCustom)
+	}
+}
+
 func mustDoc(t *testing.T) taxonomy.Document {
 	t.Helper()
 	doc, err := taxonomy.Parse(configs.DefaultTaxonomy)

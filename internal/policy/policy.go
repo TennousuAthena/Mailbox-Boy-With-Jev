@@ -112,12 +112,21 @@ func Decide(doc taxonomy.Document, email mail.Email, resp *typesafe.Response) De
 			}
 		}
 	}
-	if !appliedUser {
+	if hasEnabledUserLabels(doc) && !appliedUser {
 		d.NeedsReview = true
 		d.Labels = appendUnique(d.Labels, config.ReviewLabel)
 		d.Notes = append(d.Notes, "no user label crossed its threshold")
 	}
 	return d
+}
+
+func hasEnabledUserLabels(doc taxonomy.Document) bool {
+	for _, l := range doc.Labels {
+		if l.Enabled {
+			return true
+		}
+	}
+	return false
 }
 
 func applyCategoryChoice(doc taxonomy.Document, ans typesafe.Answer, d *Decision) bool {
@@ -127,7 +136,7 @@ func applyCategoryChoice(doc taxonomy.Document, ans typesafe.Answer, d *Decision
 	}
 	var cands []cand
 	for _, l := range doc.Labels {
-		if !l.Enabled || l.Type == "score" || l.ID == "needs_reply" {
+		if !l.Enabled || l.Type == "score" || l.IsStandalone() {
 			continue
 		}
 		if p, ok := ans.Probabilities[l.ID]; ok {

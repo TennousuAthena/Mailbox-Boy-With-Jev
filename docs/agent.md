@@ -75,9 +75,20 @@ DECISION_MODEL=<your-decision-model-id>
 # DECISION_API_KEY=<optional-bearer-token>
 ```
 
-### Step 4: Initialize Taxonomy in Safe Tag-Only Mode
+### Step 4: Configure Categories (Optional Starter Set) & Safe Tag-Only Mode
+The default `taxonomy.yaml` provides an **optional starter set** of categories — always walk the user through customizing them before running `labels ensure` or `--apply`:
 ```bash
-./bin/mailbox-labeler labels init
+./bin/mailbox-labeler labels init            # optional starter categories
+# Or start from a blank slate with zero preset categories:
+# ./bin/mailbox-labeler labels init --empty
+./bin/mailbox-labeler labels list --json
+```
+Ask the user which categories they want to keep, rename (English/Chinese/etc.), edit, disable/remove, or add (plus optional `owner` hints like `known_senders` / `campus_domains`):
+- Via **MCP**: use `mailbox_labels_manage` (`add`, `set`, `enable`, `disable`, `remove`, `replace`, `owner`).
+- Via **CLI**: use `labels add`, `labels set`, `labels enable`, `labels disable`, and `labels remove`.
+
+Then ensure safe tag-only mode and check preflight status:
+```bash
 ./bin/mailbox-labeler safety spam dump off
 ./bin/mailbox-labeler safety fraud dump off
 ./bin/mailbox-labeler status --json
@@ -86,6 +97,7 @@ Verify from JSON output:
 - `backend_connected == true`
 - `taxonomy.spam_dump_to_spam == false` and `taxonomy.fraud_dump_to_spam == false`
 - `decision_endpoint` and `decision_model` match the configured Decision / System One endpoint
+- `taxonomy.enabled_labels` matches the user's chosen categories
 
 ### Step 5: Dry-Run First & Inspect Quality
 ```bash
@@ -129,7 +141,7 @@ Mailbox-Labeler ships a zero-dependency stdio JSON-RPC 2.0 MCP server.
 | --- | --- | --- |
 | `mailbox_status` | Read-only | Preflight check of mode, backend, model, taxonomy, and DB stats |
 | `mailbox_labels_list` | Read-only | Read current `taxonomy.yaml`, safety thresholds, and pack hash |
-| `mailbox_labels_manage` | Mutating | `init`, `ensure`, `add`, `set`, `disable`, or toggle `safety` (`enabled` / `dump_to_gmail_spam`) |
+| `mailbox_labels_manage` | Mutating | `init` (`empty`), `ensure`, `add`/`set`/`enable`/`disable`/`remove`/`replace` categories, `owner` hints, or toggle `safety` (`enabled` / `dump_to_gmail_spam`) |
 | `mailbox_sync` | Dry-run default (`apply=false`) | Run incremental / `--since` / `--full` classification and return structured summary |
 | `mailbox_classify` | Dry-run default (`apply=false`) | Inspect one email (`id` or `eml_path`) with full `auth`, `answers`, and `decision` |
 | `mailbox_review_list` | Read-only | Fetch `待复核` items with spam/fraud scores and policy notes |

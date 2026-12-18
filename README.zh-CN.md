@@ -37,7 +37,7 @@
 1. 编译二进制（`make build`）并运行 `make test` 确认测试全部通过。
 2. 向我确认可用的 Decision / System One 接口地址（支持 `/v1/systemone` 或 `/v1/decisions`）、模型 ID 及是否需要 API Key，并验证接口连通性。
 3. 询问我使用 IMAP 模式（推荐：仅需应用专用密码/授权码，支持 Gmail/QQ/163/iCloud/Fastmail）还是 standalone（Google OAuth），并引导我把凭据安全写入 `.env`——严禁在终端日志或聊天中打印、泄露或提交任何密码、Token 和密钥。
-4. 初始化 `taxonomy.yaml`，先开启安全“仅打标”模式（`mailbox-labeler safety spam dump off` 与 `mailbox-labeler safety fraud dump off`），确保不会自动移入垃圾箱。
+4. 初始化 `taxonomy.yaml`（可用 `labels init` 加载可选的预设分类模板，或用 `labels init --empty` 从空白开始），先和我一起确认或自定义分类标签（保留、改名、修改描述、增删或完全替换），并开启安全“仅打标”模式（`mailbox-labeler safety spam dump off` 与 `mailbox-labeler safety fraud dump off`），确保不会自动移入垃圾箱。
 5. 运行 `./bin/mailbox-labeler status --json` 确认连通性，再对最近 20 封邮件执行演练（`./bin/mailbox-labeler sync --max 20 --json`，不加 `--apply`），把分类汇总表展示给我审核；经我确认后再执行 `--apply` 写标签或注册 `mailbox-labeler mcp`。
 ```
 
@@ -79,7 +79,7 @@ npx skills add TennousuAthena/Mailbox-Labeler
 | --- | --- | --- |
 | `mailbox_status` | 只读 | 检查模式、邮箱连通性、Decision / System One 接口与模型配置、标签版本哈希及 SQLite 统计（绝不返回密钥） |
 | `mailbox_labels_list` | 只读 | 读取当前 `taxonomy.yaml` 安全开关、阈值、归属提示与所有标签定义 |
-| `mailbox_labels_manage` | 写入 | 执行 `init`、`ensure`（远端建标签/目录）、`add`/`set`/`disable` 标签，或切换 `safety`（`enabled` / `dump_to_gmail_spam`） |
+| `mailbox_labels_manage` | 写入 | 执行 `init`（可选预设或 `empty` 空白初始化）、`ensure`（远端建标签/目录）、`add`/`set`/`enable`/`disable`/`remove`/`replace` 自定义分类、`owner` 提示，或切换 `safety`（`enabled` / `dump_to_gmail_spam`） |
 | `mailbox_sync` | 默认演练（`apply=false`） | 增量、`--since`（如 `7d`、`60d`、`YYYY-MM-DD`）或 `--full` 批量分类，显式传 `apply: true` 才写回邮箱 |
 | `mailbox_classify` | 默认演练（`apply=false`） | 单封邮件（远端 `id` 或本地 `.eml`）精细诊断，返回鉴权特征、模型原始分值与策略结论 |
 | `mailbox_review_list` | 只读 | 查看 `待复核` 队列（含 `spam_score`、`fraud_score`、标签与策略说明） |

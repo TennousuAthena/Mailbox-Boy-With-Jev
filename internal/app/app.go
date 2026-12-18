@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"mailbox-labeler/configs"
 	"mailbox-labeler/internal/config"
@@ -29,6 +30,10 @@ func SaveTaxonomy(doc taxonomy.Document) error {
 }
 
 func InitTaxonomy(force bool) (string, error) {
+	return InitTaxonomyWithOptions(force, false)
+}
+
+func InitTaxonomyWithOptions(force, empty bool) (string, error) {
 	if err := config.EnsureDirs(); err != nil {
 		return "", err
 	}
@@ -39,6 +44,9 @@ func InitTaxonomy(force bool) (string, error) {
 	doc, err := taxonomy.Parse(configs.DefaultTaxonomy)
 	if err != nil {
 		return "", err
+	}
+	if empty {
+		doc.Labels = []taxonomy.Label{}
 	}
 	if err := taxonomy.SaveFile(path, doc); err != nil {
 		return "", err
@@ -60,8 +68,12 @@ func CollectGmailNames(doc taxonomy.Document) []string {
 			}
 			continue
 		}
-		if l.Gmail != "" {
-			names = append(names, l.Gmail)
+		name := strings.TrimSpace(l.Gmail)
+		if name == "" {
+			name = strings.TrimSpace(l.Name)
+		}
+		if name != "" {
+			names = append(names, name)
 		}
 	}
 	return names

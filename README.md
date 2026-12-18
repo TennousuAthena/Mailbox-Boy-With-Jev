@@ -37,7 +37,7 @@ Clone https://github.com/TennousuAthena/Mailbox-Labeler (or use the local checko
 1. Build the binary (`make build`) and verify `make test` passes.
 2. Ask me for my Decision / System One API endpoint (`/v1/systemone` or `/v1/decisions`), model ID, and whether an API key is needed, then confirm connectivity.
 3. Ask me whether to use IMAP mode (recommended: App Password / 授权码, works with Gmail/QQ/163/iCloud/Fastmail) or standalone Gmail OAuth, then guide me to place credentials safely in `.env` — NEVER print, echo, or commit secrets.
-4. Initialize `taxonomy.yaml` and set safe tag-only mode first (`mailbox-labeler safety spam dump off` and `mailbox-labeler safety fraud dump off`).
+4. Initialize `taxonomy.yaml` (`labels init` for the optional starter categories or `labels init --empty` for a blank slate), review and customize the categories/labels with me (keep, rename, edit, remove, or add my own), and set safe tag-only mode first (`mailbox-labeler safety spam dump off` and `mailbox-labeler safety fraud dump off`).
 5. Verify connectivity via `./bin/mailbox-labeler status --json`, then run a dry-run on my latest 20 emails (`./bin/mailbox-labeler sync --max 20 --json`) and show me a clean summary table before asking whether to `--apply` labels or register `mailbox-labeler mcp`.
 ```
 
@@ -79,7 +79,7 @@ Build the binary (`make build`) and register `mailbox-labeler mcp` in Claude Des
 | --- | --- | --- |
 | `mailbox_status` | Read-only | Inspect backend connectivity, decision endpoint/model, taxonomy pack hash, and SQLite stats (redacts all secrets) |
 | `mailbox_labels_list` | Read-only | Read `taxonomy.yaml` safety switches, thresholds, owner hints, and labels |
-| `mailbox_labels_manage` | Mutating | `init`, `ensure` remote folders/labels, `add`/`set`/`disable` labels, or toggle `safety` (`enabled` / `dump_to_gmail_spam`) |
+| `mailbox_labels_manage` | Mutating | `init` (starter or `empty`), `ensure` remote folders/labels, `add`/`set`/`enable`/`disable`/`remove`/`replace` categories, `owner` hints, or toggle `safety` (`enabled` / `dump_to_gmail_spam`) |
 | `mailbox_sync` | Dry-run default | Incremental, `--since` (`7d`, `60d`, `YYYY-MM-DD`), or `--full` classification; set `apply: true` to write labels |
 | `mailbox_classify` | Dry-run default | Classify a single message ID or local `.eml` with full auth signals, model answers, and policy decision |
 | `mailbox_review_list` | Read-only | Inspect messages flagged `待复核` with spam/fraud probabilities and policy notes |

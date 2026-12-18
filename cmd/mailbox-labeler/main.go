@@ -89,11 +89,13 @@ Usage:
   mailbox-labeler [--mode standalone|imap] auth
   mailbox-labeler [--mode standalone|imap] status [--offline] [--json]
   mailbox-labeler safety spam|fraud [dump] on|off
-  mailbox-labeler labels init [--force]
+  mailbox-labeler labels init [--empty] [--force]
   mailbox-labeler labels list [--json]
-  mailbox-labeler labels add --id ID --name NAME --desc TEXT [--gmail NAME] [--type noul|score]
-  mailbox-labeler labels set ID [--name NAME] [--desc TEXT] [--gmail NAME] [--threshold N]
+  mailbox-labeler labels add --name NAME --desc TEXT [--id ID] [--gmail NAME] [--type noul|score] [--threshold N] [--standalone]
+  mailbox-labeler labels set ID [--name NAME] [--desc TEXT] [--gmail NAME] [--threshold N] [--enabled true|false] [--standalone true|false]
+  mailbox-labeler labels enable ID
   mailbox-labeler labels disable ID
+  mailbox-labeler labels remove ID
   mailbox-labeler [--mode standalone|imap] labels ensure
   mailbox-labeler [--mode standalone|imap] labels strip NAME [--if OTHER]
   mailbox-labeler [--mode standalone|imap] classify --eml FILE [--dump-request] [--json]

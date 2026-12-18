@@ -46,6 +46,7 @@ type Owner struct {
 type Label struct {
 	ID              string  `yaml:"id" json:"id"`
 	Enabled         bool    `yaml:"enabled" json:"enabled"`
+	Standalone      bool    `yaml:"standalone,omitempty" json:"standalone,omitempty"`
 	Type            string  `yaml:"type" json:"type"`
 	Name            string  `yaml:"name" json:"name"`
 	Gmail           string  `yaml:"gmail" json:"gmail"`
@@ -55,6 +56,12 @@ type Label struct {
 	FalseMeans      string  `yaml:"false_means" json:"false_means"`
 	ScoreConfidence float64 `yaml:"score_confidence" json:"score_confidence"`
 	Levels          []Level `yaml:"levels" json:"levels"`
+}
+
+// IsStandalone reports whether a noul label should be evaluated as its own
+// independent question in compact mode instead of folded into choice.category.
+func (l Label) IsStandalone() bool {
+	return l.Standalone || l.ID == "needs_reply"
 }
 
 type Level struct {
@@ -86,7 +93,7 @@ func Parse(raw []byte) (Document, error) {
 	if err := unmarshalYAML(raw, &doc); err != nil {
 		return Document{}, err
 	}
-	applyDefaults(&doc)
+	ApplyDefaults(&doc)
 	if err := Validate(doc); err != nil {
 		return Document{}, err
 	}
@@ -154,6 +161,9 @@ func validateLabel(l Label, i int) error {
 	if !idPattern.MatchString(l.ID) {
 		return fmt.Errorf("labels[%d].id %q must match %s", i, l.ID, idPattern)
 	}
+	if l.ID == "other" {
+		return fmt.Errorf("labels[%d].id %q is reserved for compact-mode fallback", i, l.ID)
+	}
 	if strings.TrimSpace(l.Name) == "" {
 		return fmt.Errorf("label %s: name is required", l.ID)
 	}
@@ -162,10 +172,13 @@ func validateLabel(l Label, i int) error {
 	}
 	switch l.Type {
 	case "noul":
-		if l.Enabled && l.Threshold <= 0 {
-			return fmt.Errorf("label %s: threshold must be > 0", l.ID)
+		if l.Enabled && (l.Threshold <= 0 || l.Threshold > 1) {
+			return fmt.Errorf("label %s: threshold must be in (0, 1]", l.ID)
 		}
 	case "score":
+		if l.ScoreConfidence < 0 || l.ScoreConfidence > 1 {
+			return fmt.Errorf("label %s: score_confidence must be in [0, 1]", l.ID)
+		}
 		if len(l.Levels) < 2 {
 			return fmt.Errorf("label %s: score needs at least two levels", l.ID)
 		}
@@ -180,7 +193,9 @@ func validateLabel(l Label, i int) error {
 	return nil
 }
 
-func applyDefaults(doc *Document) {
+// ApplyDefaults fills missing default fields on a taxonomy document before
+// validation or saving.
+func ApplyDefaults(doc *Document) {
 	setSafetyDefaults(&doc.Safety.Spam, "垃圾邮件")
 	setSafetyDefaults(&doc.Safety.Fraud, "欺诈")
 	if doc.Owner.Addresses == nil {

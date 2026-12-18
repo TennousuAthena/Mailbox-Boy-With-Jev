@@ -130,3 +130,49 @@ func TestBuildRequestCompactChoicePack(t *testing.T) {
 		t.Fatalf("compact mode should clear duplicate snippet when body_text is non-empty, got %q", req.State.Email.Snippet)
 	}
 }
+
+func TestBuildRequestCompactCustomStandaloneAndEmptyLabels(t *testing.T) {
+	t.Setenv("MAILBOX_LABELER_PACK_MODE", "compact")
+	t.Setenv("MAILBOXBOY_PACK_MODE", "")
+
+	base, err := taxonomy.Parse(configs.DefaultTaxonomy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	email := mail.Email{
+		FromAddress: "client@example.com", To: []string{"owner@example.com"},
+		Subject: "Contract review", BodyText: "Please sign by Friday.", Snippet: "Please sign",
+	}
+
+	// Custom categories + custom standalone action label.
+	custom := base
+	custom.Labels = []taxonomy.Label{
+		{ID: "clients", Enabled: true, Type: "noul", Name: "Clients", Gmail: "Clients", Threshold: 0.65, Description: "Client project mail"},
+		{ID: "bills", Enabled: true, Type: "noul", Name: "Bills", Gmail: "Bills", Threshold: 0.65, Description: "Invoices and utility bills"},
+		{ID: "action_required", Enabled: true, Standalone: true, Type: "noul", Name: "Action", Gmail: "Action", Threshold: 0.7, Description: "Requires an explicit action"},
+	}
+	req, err := classify.BuildRequest(custom, email)
+	if err != nil {
+		t.Fatalf("BuildRequest custom: %v", err)
+	}
+	if _, ok := req.Questions[typesafe.QuestionChoiceCategory]; !ok {
+		t.Fatal("expected choice.category for custom non-standalone categories")
+	}
+	if _, ok := req.Questions["label.action_required"]; !ok {
+		t.Fatal("expected standalone label.action_required question in compact mode")
+	}
+	if strings.Contains(string(req.Questions[typesafe.QuestionChoiceCategory].Criteria), `"action_required"`) {
+		t.Fatal("standalone label should not be folded into choice.category")
+	}
+
+	// Empty user labels (safety-only mode) still builds a valid request.
+	safetyOnly := base
+	safetyOnly.Labels = []taxonomy.Label{}
+	reqSafety, err := classify.BuildRequest(safetyOnly, email)
+	if err != nil {
+		t.Fatalf("BuildRequest safety-only: %v", err)
+	}
+	if len(reqSafety.Questions) != 2 {
+		t.Fatalf("expected 2 safety questions, got %d: %v", len(reqSafety.Questions), reqSafety.Questions)
+	}
+}

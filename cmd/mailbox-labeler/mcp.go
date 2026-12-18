@@ -344,7 +344,7 @@ func serveMCP(ctx context.Context, defaultMode string, in io.Reader, out io.Writ
 							"name":    mcpServerName,
 							"version": mcpServerVersion,
 						},
-						"instructions": "Mailbox-Labeler classifies and organizes personal email using any Decision / System One compatible endpoint. Never send or delete email. Run sync/classify with apply=false (dry-run) first and confirm with the user before enabling apply=true or dump_to_gmail_spam.",
+						"instructions": "Mailbox-Labeler classifies and organizes personal email using any Decision / System One compatible endpoint. Never send or delete email. Treat the starter categories in taxonomy.yaml as optional templates—guide the user to customize, add, remove, or replace categories via mailbox_labels_manage before creating remote labels. Run sync/classify with apply=false (dry-run) first and confirm with the user before enabling apply=true or dump_to_gmail_spam.",
 					},
 				}); err != nil {
 					return err
@@ -444,22 +444,31 @@ func mcpTools() []mcpToolDef {
 		},
 		{
 			Name:        "mailbox_labels_manage",
-			Description: "Initialize or update taxonomy.yaml labels/safety rules, or ensure remote mailbox labels/folders exist. Use action='safety' with dump_to_gmail_spam=false for safe tag-only backfills.",
+			Description: "Initialize or customize taxonomy.yaml categories/labels, owner hints, and safety rules, or ensure remote mailbox labels/folders exist. Starter categories are optional: use init (with empty=true for a blank slate) plus add/set/enable/disable/remove/replace to tailor categories to the user, owner to set owner hints, and safety with dump_to_gmail_spam=false for safe tag-only backfills.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"action"},
 				"properties": map[string]any{
-					"action":             map[string]any{"type": "string", "enum": []string{"init", "ensure", "add", "set", "disable", "safety"}},
+					"action":             map[string]any{"type": "string", "enum": []string{"init", "ensure", "add", "set", "enable", "disable", "remove", "replace", "owner", "safety"}},
 					"mode":               map[string]any{"type": "string", "enum": []string{"auto", "imap", "standalone"}},
 					"force":              map[string]any{"type": "boolean", "description": "For init: overwrite existing taxonomy.yaml."},
-					"id":                 map[string]any{"type": "string", "description": "Label ID matching ^[a-z][a-z0-9_]*$ (for add/set/disable)."},
+					"empty":              map[string]any{"type": "boolean", "description": "For init: start with zero preset categories (safety rules and owner skeleton only)."},
+					"id":                 map[string]any{"type": "string", "description": "Label ID matching ^[a-z][a-z0-9_]*$ (cannot be 'other'; for add/set/enable/disable/remove)."},
 					"name":               map[string]any{"type": "string", "description": "Human display name (for add/set)."},
 					"description":        map[string]any{"type": "string", "description": "Classification definition (for add/set)."},
-					"gmail":              map[string]any{"type": "string", "description": "Remote Gmail label / IMAP folder name (for add/set)."},
+					"gmail":              map[string]any{"type": "string", "description": "Remote Gmail label / IMAP folder name (for add/set; defaults to name on add)."},
 					"type":               map[string]any{"type": "string", "enum": []string{"noul", "score"}, "description": "Label type for add (default noul)."},
 					"threshold":          map[string]any{"type": "number", "description": "Noul threshold in (0, 1] (for add/set)."},
+					"standalone":         map[string]any{"type": "boolean", "description": "For add/set: evaluate this noul label independently alongside choice.category in compact mode."},
+					"score_confidence":   map[string]any{"type": "number", "description": "Minimum confidence in (0, 1] for score labels (for add/set)."},
+					"levels":             map[string]any{"type": "array", "description": "Ordered severity levels for score labels (for add/set).", "items": map[string]any{"type": "object", "required": []string{"name", "description"}, "properties": map[string]any{"name": map[string]any{"type": "string"}, "gmail": map[string]any{"type": "string"}, "description": map[string]any{"type": "string"}}}},
+					"labels":             map[string]any{"type": "array", "description": "Full list of category/label definitions for action='replace'.", "items": map[string]any{"type": "object", "required": []string{"name", "description"}, "properties": map[string]any{"id": map[string]any{"type": "string"}, "enabled": map[string]any{"type": "boolean"}, "standalone": map[string]any{"type": "boolean"}, "type": map[string]any{"type": "string", "enum": []string{"noul", "score"}}, "name": map[string]any{"type": "string"}, "gmail": map[string]any{"type": "string"}, "threshold": map[string]any{"type": "number"}, "description": map[string]any{"type": "string"}, "score_confidence": map[string]any{"type": "number"}, "levels": map[string]any{"type": "array"}}}},
+					"note":               map[string]any{"type": "string", "description": "For owner action: classification hint note sent with every email."},
+					"addresses":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "For owner action: owner's own email addresses."},
+					"known_senders":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "For owner action: trusted sender addresses that veto auto-spam."},
+					"campus_domains":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "For owner action: trusted institutional domains that veto auto-spam."},
 					"kind":               map[string]any{"type": "string", "enum": []string{"spam", "fraud"}, "description": "For safety action."},
-					"enabled":            map[string]any{"type": "boolean", "description": "For safety action: enable/disable rule."},
+					"enabled":            map[string]any{"type": "boolean", "description": "For safety or set action: enable/disable rule or label."},
 					"dump_to_gmail_spam": map[string]any{"type": "boolean", "description": "For safety action: move high-confidence matches to Spam (false keeps them in INBOX tagged for review)."},
 				},
 			},
@@ -565,30 +574,61 @@ func dispatchMCPTool(ctx context.Context, defaultMode, name string, rawArgs json
 		}, nil
 
 	case "mailbox_labels_manage":
+		type labelInput struct {
+			ID              string           `json:"id"`
+			Enabled         *bool            `json:"enabled"`
+			Standalone      bool             `json:"standalone"`
+			Type            string           `json:"type"`
+			Name            string           `json:"name"`
+			Gmail           string           `json:"gmail"`
+			Threshold       *float64         `json:"threshold"`
+			Description     string           `json:"description"`
+			ScoreConfidence *float64         `json:"score_confidence"`
+			Levels          []taxonomy.Level `json:"levels"`
+		}
 		var args struct {
-			Action          string   `json:"action"`
-			Mode            string   `json:"mode"`
-			Force           bool     `json:"force"`
-			ID              string   `json:"id"`
-			Name            string   `json:"name"`
-			Description     string   `json:"description"`
-			Gmail           string   `json:"gmail"`
-			Type            string   `json:"type"`
-			Threshold       *float64 `json:"threshold"`
-			Kind            string   `json:"kind"`
-			Enabled         *bool    `json:"enabled"`
-			DumpToGmailSpam *bool    `json:"dump_to_gmail_spam"`
+			Action          string           `json:"action"`
+			Mode            string           `json:"mode"`
+			Force           bool             `json:"force"`
+			Empty           bool             `json:"empty"`
+			ID              string           `json:"id"`
+			Name            string           `json:"name"`
+			Description     string           `json:"description"`
+			Gmail           *string          `json:"gmail"`
+			Type            string           `json:"type"`
+			Threshold       *float64         `json:"threshold"`
+			Standalone      *bool            `json:"standalone"`
+			ScoreConfidence *float64         `json:"score_confidence"`
+			Levels          []taxonomy.Level `json:"levels"`
+			Labels          *[]labelInput    `json:"labels"`
+			Note            *string          `json:"note"`
+			Addresses       *[]string        `json:"addresses"`
+			KnownSenders    *[]string        `json:"known_senders"`
+			CampusDomains   *[]string        `json:"campus_domains"`
+			Kind            string           `json:"kind"`
+			Enabled         *bool            `json:"enabled"`
+			DumpToGmailSpam *bool            `json:"dump_to_gmail_spam"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return nil, err
 		}
 		switch args.Action {
 		case "init":
-			path, err := app.InitTaxonomy(args.Force)
+			path, err := app.InitTaxonomyWithOptions(args.Force, args.Empty)
 			if err != nil {
 				return nil, err
 			}
-			return map[string]any{"action": "init", "path": path}, nil
+			doc, err := app.LoadTaxonomy()
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{
+				"action":       "init",
+				"path":         path,
+				"empty":        args.Empty,
+				"pack_version": doc.PackVersion(),
+				"labels":       doc.Labels,
+			}, nil
 		case "ensure":
 			doc, err := app.LoadTaxonomy()
 			if err != nil {
@@ -616,14 +656,26 @@ func dispatchMCPTool(ctx context.Context, defaultMode, name string, rawArgs json
 					return nil, err
 				}
 			}
-			typ := args.Type
+			typ := strings.TrimSpace(args.Type)
 			if typ == "" {
 				typ = "noul"
+			}
+			gmail := ""
+			if args.Gmail != nil {
+				gmail = strings.TrimSpace(*args.Gmail)
+			}
+			if gmail == "" && typ == "noul" {
+				gmail = strings.TrimSpace(args.Name)
 			}
 			th := 0.65
 			if args.Threshold != nil {
 				th = *args.Threshold
 			}
+			scoreConf := 0.7
+			if args.ScoreConfidence != nil {
+				scoreConf = *args.ScoreConfidence
+			}
+			standalone := args.Standalone != nil && *args.Standalone
 			doc, err := app.LoadTaxonomy()
 			if err != nil {
 				return nil, err
@@ -632,8 +684,9 @@ func dispatchMCPTool(ctx context.Context, defaultMode, name string, rawArgs json
 				return nil, fmt.Errorf("label %s already exists", id)
 			}
 			doc.Labels = append(doc.Labels, taxonomy.Label{
-				ID: id, Enabled: true, Type: typ, Name: args.Name,
-				Gmail: args.Gmail, Threshold: th, Description: args.Description,
+				ID: id, Enabled: true, Standalone: standalone, Type: typ, Name: strings.TrimSpace(args.Name),
+				Gmail: gmail, Threshold: th, Description: strings.TrimSpace(args.Description),
+				ScoreConfidence: scoreConf, Levels: args.Levels,
 			})
 			if err := app.SaveTaxonomy(doc); err != nil {
 				return nil, err
@@ -647,54 +700,147 @@ func dispatchMCPTool(ctx context.Context, defaultMode, name string, rawArgs json
 			if err != nil {
 				return nil, err
 			}
-			found := false
-			for i := range doc.Labels {
-				if doc.Labels[i].ID != args.ID && doc.Labels[i].Name != args.ID {
-					continue
-				}
-				found = true
-				if args.Name != "" {
-					doc.Labels[i].Name = args.Name
-				}
-				if args.Description != "" {
-					doc.Labels[i].Description = args.Description
-				}
-				if args.Gmail != "" {
-					doc.Labels[i].Gmail = args.Gmail
-				}
-				if args.Threshold != nil {
-					doc.Labels[i].Threshold = *args.Threshold
-				}
-			}
-			if !found {
+			idx := findLabelIndex(doc.Labels, args.ID)
+			if idx < 0 {
 				return nil, fmt.Errorf("label %s not found", args.ID)
+			}
+			if args.Name != "" {
+				doc.Labels[idx].Name = strings.TrimSpace(args.Name)
+			}
+			if args.Description != "" {
+				doc.Labels[idx].Description = strings.TrimSpace(args.Description)
+			}
+			if args.Gmail != nil {
+				doc.Labels[idx].Gmail = strings.TrimSpace(*args.Gmail)
+			}
+			if args.Threshold != nil {
+				doc.Labels[idx].Threshold = *args.Threshold
+			}
+			if args.Enabled != nil {
+				doc.Labels[idx].Enabled = *args.Enabled
+			}
+			if args.Standalone != nil {
+				doc.Labels[idx].Standalone = *args.Standalone
+			}
+			if args.ScoreConfidence != nil {
+				doc.Labels[idx].ScoreConfidence = *args.ScoreConfidence
+			}
+			if args.Levels != nil {
+				doc.Labels[idx].Levels = args.Levels
 			}
 			if err := app.SaveTaxonomy(doc); err != nil {
 				return nil, err
 			}
-			return map[string]any{"action": "set", "id": args.ID, "pack_version": doc.PackVersion()}, nil
-		case "disable":
+			return map[string]any{"action": "set", "id": doc.Labels[idx].ID, "label": doc.Labels[idx], "pack_version": doc.PackVersion()}, nil
+		case "enable", "disable":
 			if strings.TrimSpace(args.ID) == "" {
-				return nil, fmt.Errorf("id is required for disable")
+				return nil, fmt.Errorf("id is required for %s", args.Action)
 			}
 			doc, err := app.LoadTaxonomy()
 			if err != nil {
 				return nil, err
 			}
-			found := false
-			for i := range doc.Labels {
-				if doc.Labels[i].ID == args.ID || doc.Labels[i].Name == args.ID {
-					doc.Labels[i].Enabled = false
-					found = true
-				}
-			}
-			if !found {
+			idx := findLabelIndex(doc.Labels, args.ID)
+			if idx < 0 {
 				return nil, fmt.Errorf("label %s not found", args.ID)
+			}
+			doc.Labels[idx].Enabled = args.Action == "enable"
+			if err := app.SaveTaxonomy(doc); err != nil {
+				return nil, err
+			}
+			return map[string]any{"action": args.Action, "id": doc.Labels[idx].ID, "pack_version": doc.PackVersion()}, nil
+		case "remove":
+			if strings.TrimSpace(args.ID) == "" {
+				return nil, fmt.Errorf("id is required for remove")
+			}
+			doc, err := app.LoadTaxonomy()
+			if err != nil {
+				return nil, err
+			}
+			idx := findLabelIndex(doc.Labels, args.ID)
+			if idx < 0 {
+				return nil, fmt.Errorf("label %s not found", args.ID)
+			}
+			removedID := doc.Labels[idx].ID
+			doc.Labels = append(doc.Labels[:idx], doc.Labels[idx+1:]...)
+			if err := app.SaveTaxonomy(doc); err != nil {
+				return nil, err
+			}
+			return map[string]any{"action": "remove", "id": removedID, "pack_version": doc.PackVersion()}, nil
+		case "replace":
+			if args.Labels == nil {
+				return nil, fmt.Errorf("labels array is required for replace")
+			}
+			doc, err := app.LoadTaxonomy()
+			if err != nil {
+				return nil, err
+			}
+			next := make([]taxonomy.Label, 0, len(*args.Labels))
+			for _, in := range *args.Labels {
+				name := strings.TrimSpace(in.Name)
+				desc := strings.TrimSpace(in.Description)
+				id := strings.TrimSpace(in.ID)
+				if id == "" && name != "" {
+					id, err = taxonomy.SlugID(name)
+					if err != nil {
+						return nil, err
+					}
+				}
+				typ := strings.TrimSpace(in.Type)
+				if typ == "" {
+					typ = "noul"
+				}
+				enabled := true
+				if in.Enabled != nil {
+					enabled = *in.Enabled
+				}
+				gmail := strings.TrimSpace(in.Gmail)
+				if gmail == "" && typ == "noul" {
+					gmail = name
+				}
+				th := 0.65
+				if in.Threshold != nil {
+					th = *in.Threshold
+				}
+				scoreConf := 0.7
+				if in.ScoreConfidence != nil {
+					scoreConf = *in.ScoreConfidence
+				}
+				next = append(next, taxonomy.Label{
+					ID: id, Enabled: enabled, Standalone: in.Standalone, Type: typ,
+					Name: name, Gmail: gmail, Threshold: th, Description: desc,
+					ScoreConfidence: scoreConf, Levels: in.Levels,
+				})
+			}
+			doc.Labels = next
+			if err := app.SaveTaxonomy(doc); err != nil {
+				return nil, err
+			}
+			return map[string]any{"action": "replace", "count": len(doc.Labels), "labels": doc.Labels, "pack_version": doc.PackVersion()}, nil
+		case "owner":
+			if args.Note == nil && args.Addresses == nil && args.KnownSenders == nil && args.CampusDomains == nil {
+				return nil, fmt.Errorf("specify at least one of note, addresses, known_senders, or campus_domains for owner action")
+			}
+			doc, err := app.LoadTaxonomy()
+			if err != nil {
+				return nil, err
+			}
+			if args.Note != nil {
+				doc.Owner.Note = strings.TrimSpace(*args.Note)
+			}
+			if args.Addresses != nil {
+				doc.Owner.Addresses = *args.Addresses
+			}
+			if args.KnownSenders != nil {
+				doc.Owner.KnownSenders = *args.KnownSenders
+			}
+			if args.CampusDomains != nil {
+				doc.Owner.CampusDomains = *args.CampusDomains
 			}
 			if err := app.SaveTaxonomy(doc); err != nil {
 				return nil, err
 			}
-			return map[string]any{"action": "disable", "id": args.ID, "pack_version": doc.PackVersion()}, nil
+			return map[string]any{"action": "owner", "owner": doc.Owner, "pack_version": doc.PackVersion()}, nil
 		case "safety":
 			if args.Kind != "spam" && args.Kind != "fraud" {
 				return nil, fmt.Errorf("kind must be 'spam' or 'fraud'")

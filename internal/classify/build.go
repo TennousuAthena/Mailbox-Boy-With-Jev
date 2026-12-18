@@ -166,7 +166,7 @@ func buildCompactRequest(doc taxonomy.Document, email mail.Email) (typesafe.Requ
 		if !label.Enabled {
 			continue
 		}
-		if label.Type == "score" || label.ID == "needs_reply" {
+		if label.Type == "score" || label.IsStandalone() {
 			standaloneLabels = append(standaloneLabels, label)
 			continue
 		}

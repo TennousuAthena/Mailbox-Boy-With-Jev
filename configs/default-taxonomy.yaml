@@ -1,3 +1,8 @@
+# Optional starter taxonomy for Mailbox-Labeler.
+# All user categories under `labels` are customizable: keep, rename, edit,
+# disable, remove, or replace them via `mailbox-labeler labels` / `mailbox_labels_manage`,
+# or start from a blank slate with `mailbox-labeler labels init --empty`.
+
 safety:
   spam:
     enabled: true
@@ -106,6 +111,7 @@ labels:
       Newsletters and marketing mail, especially with an unsubscribe path.
   - id: needs_reply
     enabled: true
+    standalone: true
     type: noul
     name: 待回复
     gmail: 待回复

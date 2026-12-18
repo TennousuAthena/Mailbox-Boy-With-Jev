@@ -59,23 +59,45 @@ Ask the user which mode they prefer:
 - **Standalone Gmail OAuth (`MAILBOX_LABELER_MODE=standalone`):**
   - User places Desktop OAuth `credentials.json` in `~/.config/mailbox-labeler/credentials.json` and runs `mailbox-labeler --mode standalone auth`.
 
-### 4. Initialize Taxonomy & Verify Safely
-```bash
-./bin/mailbox-labeler labels init
-./bin/mailbox-labeler safety spam dump off
-./bin/mailbox-labeler safety fraud dump off
-./bin/mailbox-labeler status --json
-```
-Confirm `backend_connected: true`, `taxonomy != null`, and `spam_dump_to_spam: false` / `fraud_dump_to_spam: false`.
+### 4. Configure Categories / Labels (Optional Starter Template)
+The built-in categories (`campus`, `finance`, `work`, `personal`, `shopping`, `travel`, `logistics`, `verification`, `newsletter`, `needs_reply`, `notice_level`) are **optional starter suggestions, not fixed requirements**. Always guide the user to choose or customize their categories before creating remote mailbox labels:
 
-### 5. Dry-Run & Review With User
+1. Initialize `taxonomy.yaml` — either with the starter template (`labels init`) or as a blank slate (`labels init --empty`, or MCP `mailbox_labels_manage` with `action: "init", empty: true`):
+   ```bash
+   ./bin/mailbox-labeler labels init            # optional starter categories
+   # or: ./bin/mailbox-labeler labels init --empty
+   ```
+2. Inspect the starter categories (`mailbox_labels_list` or `./bin/mailbox-labeler labels list --json`) and show the user a concise summary so they can decide:
+   - **Keep & tweak the starter set** — drop irrelevant ones (e.g. `campus` for non-students), rename labels to their preferred language (English/Chinese/etc.), adjust descriptions/thresholds, or add custom categories (e.g. `clients`, `github`, `receipts`, `health`).
+   - **Define their own list from scratch** — use MCP `mailbox_labels_manage` with `action: "replace"` (atomic list update) or `labels init --empty` + `labels add`.
+   - **Use the starter set as-is for now** — remind the user they can add, rename, enable/disable, or remove categories anytime later.
+3. Apply their chosen categories and optional `owner` hints (`known_senders`, `campus_domains`, `note`):
+   - **MCP:** `mailbox_labels_manage` supports `add`, `set` (supports `name`, `description`, `gmail`, `threshold`, `enabled`, `standalone`), `enable`, `disable`, `remove`, `replace` (full category list), and `owner`.
+   - **CLI:**
+     ```bash
+     ./bin/mailbox-labeler labels disable campus            # or: labels remove campus
+     ./bin/mailbox-labeler labels enable campus
+     ./bin/mailbox-labeler labels set finance --name Bills --gmail Bills --desc "Bank statements, invoices, payments, refunds"
+     ./bin/mailbox-labeler labels add --id clients --name Clients --desc "Direct client communications and project updates"
+     # Use --standalone for orthogonal action tags evaluated alongside primary categories in compact mode:
+     ./bin/mailbox-labeler labels add --id action_required --name Action --desc "Requires an explicit follow-up action" --standalone
+     ```
+4. Enable safe tag-only mode and verify status:
+   ```bash
+   ./bin/mailbox-labeler safety spam dump off
+   ./bin/mailbox-labeler safety fraud dump off
+   ./bin/mailbox-labeler status --json
+   ```
+Confirm `backend_connected: true`, `taxonomy != null`, `spam_dump_to_spam: false` / `fraud_dump_to_spam: false`, and that `taxonomy.enabled_labels` reflects the user's chosen categories.
+
+### 5. Dry-Run & Refine Categories With User
 ```bash
 ./bin/mailbox-labeler sync --max 20 --json
 ```
-Present a concise table of `(From, Subject, Labels, NeedsReview)` to the user. Adjust `taxonomy.yaml` (`owner.known_senders`, `owner.campus_domains`, label descriptions/thresholds) if anything looks off.
+Present a concise table of `(From, Subject, Labels, NeedsReview)` to the user. If any category is too broad, too narrow, or missing, adjust it right away (`mailbox_labels_manage` or `labels add/set/enable/disable/remove`, plus `owner.known_senders` / `owner.campus_domains`) — every taxonomy edit updates `pack_version` so future syncs cleanly reclassify affected mail.
 
 ### 6. Apply Labels & Ongoing Operation
-Once the user approves:
+Once the user approves their categories and dry-run results:
 ```bash
 ./bin/mailbox-labeler labels ensure
 ./bin/mailbox-labeler sync --max 20 --apply --json
@@ -84,6 +106,14 @@ Once the user approves:
 # Optional continuous daemon (IMAP IDLE + poll + HTTP /healthz):
 ./bin/mailbox-labeler serve
 ```
+
+## Adjusting Categories Anytime
+
+Users can refine their categories/labels at any point after onboarding:
+- Use `mailbox_labels_list` (or `mailbox-labeler labels list --json`) to inspect current categories, descriptions, thresholds, and `standalone` flags.
+- Use `mailbox_labels_manage` (`add`, `set`, `enable`, `disable`, `remove`, `replace`, `owner`) or CLI `labels add|set|enable|disable|remove` to modify categories.
+- Run `labels ensure` after adding or renaming remote label names so the new folders/labels are created on the mailbox.
+- Editing `taxonomy.yaml` automatically changes `pack_version`, allowing incremental reclassification on the next `sync`.
 
 ## Review Queue Triage
 

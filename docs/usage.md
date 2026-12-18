@@ -149,9 +149,9 @@ Changing descriptions changes the **pack version**; already-classified messages 
 | Command | Purpose |
 | --- | --- |
 | `auth` | Desktop OAuth; writes `token.json` |
-| `labels init [--force]` | Seed taxonomy YAML |
-| `labels list` | Print pack hash and labels |
-| `labels add/set/disable` | Edit taxonomy |
+| `labels init [--empty] [--force]` | Seed taxonomy YAML with optional starter categories (`--empty` for blank slate) |
+| `labels list [--json]` | Print pack hash, safety switches, and categories |
+| `labels add/set/enable/disable/remove` | Add, edit, toggle, or delete categories in `taxonomy.yaml` |
 | `labels ensure` | Create missing Gmail labels |
 | `labels strip NAME [--if OTHER]` | Remove a Gmail label from messages |
 | `classify --eml FILE` | Classify a local `.eml` |

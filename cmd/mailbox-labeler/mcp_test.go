@@ -549,3 +549,99 @@ func extractMCPToolText(t *testing.T, line string) string {
 	}
 	return env.Result.Content[0].Text
 }
+
+func TestCategoryCustomizationCLIAndMCP(t *testing.T) {
+	tmp := t.TempDir()
+	t.Chdir(tmp)
+	t.Setenv("MAILBOX_LABELER_CONFIG_DIR", tmp)
+	t.Setenv("MAILBOX_LABELER_DATA_DIR", tmp)
+
+	// 1. CLI: init --empty -> add (default gmail) -> set -> disable -> enable -> remove.
+	if err := run([]string{"labels", "init", "--empty"}); err != nil {
+		t.Fatalf("labels init --empty: %v", err)
+	}
+	doc, err := app.LoadTaxonomy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Labels) != 0 {
+		t.Fatalf("expected 0 labels after --empty, got %d", len(doc.Labels))
+	}
+
+	if err := run([]string{"labels", "add", "--id", "clients", "--name", "Clients", "--desc", "Direct client mail"}); err != nil {
+		t.Fatalf("labels add: %v", err)
+	}
+	if err := run([]string{"labels", "add", "--id", "action_required", "--name", "Action", "--desc", "Needs follow-up", "--standalone"}); err != nil {
+		t.Fatalf("labels add standalone: %v", err)
+	}
+	doc, err = app.LoadTaxonomy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l, ok := doc.LabelByID("clients"); !ok || l.Gmail != "Clients" {
+		t.Fatalf("expected default gmail='Clients', got %+v", l)
+	}
+	if l, ok := doc.LabelByID("action_required"); !ok || !l.Standalone {
+		t.Fatalf("expected standalone=true, got %+v", l)
+	}
+	names := app.CollectGmailNames(doc)
+	foundClients := false
+	for _, n := range names {
+		if n == "Clients" {
+			foundClients = true
+		}
+	}
+	if !foundClients {
+		t.Fatalf("CollectGmailNames missing Clients: %v", names)
+	}
+
+	if err := run([]string{"labels", "disable", "clients"}); err != nil {
+		t.Fatalf("labels disable: %v", err)
+	}
+	if err := run([]string{"labels", "enable", "clients"}); err != nil {
+		t.Fatalf("labels enable: %v", err)
+	}
+	if err := run([]string{"labels", "set", "clients", "--name", "VIP Clients", "--gmail", "VIP", "--standalone", "true"}); err != nil {
+		t.Fatalf("labels set: %v", err)
+	}
+	if err := run([]string{"labels", "remove", "action_required"}); err != nil {
+		t.Fatalf("labels remove: %v", err)
+	}
+	doc, err = app.LoadTaxonomy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Labels) != 1 || doc.Labels[0].ID != "clients" || doc.Labels[0].Gmail != "VIP" || !doc.Labels[0].Standalone {
+		t.Fatalf("unexpected labels after CLI mutations: %+v", doc.Labels)
+	}
+
+	// 2. MCP: replace + owner + disable + enable + remove + init(empty=true, force=true).
+	requests := []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mailbox_labels_manage","arguments":{"action":"replace","labels":[{"id":"bills","name":"Bills","description":"Invoices and receipts"},{"id":"follow_up","name":"Follow Up","description":"Needs a reply","standalone":true}]}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mailbox_labels_manage","arguments":{"action":"owner","note":"English-first inbox.","known_senders":["boss@example.com"],"campus_domains":["university.edu"]}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mailbox_labels_manage","arguments":{"action":"disable","id":"bills"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"mailbox_labels_manage","arguments":{"action":"enable","id":"bills"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"mailbox_labels_manage","arguments":{"action":"remove","id":"follow_up"}}}`,
+	}
+	var out bytes.Buffer
+	if err := serveMCP(context.Background(), "imap", strings.NewReader(strings.Join(requests, "\n")+"\n"), &out); err != nil {
+		t.Fatalf("serveMCP: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 5 {
+		t.Fatalf("expected 5 responses, got %d:\n%s", len(lines), out.String())
+	}
+	for _, line := range lines {
+		_ = extractMCPToolText(t, line)
+	}
+	doc, err = app.LoadTaxonomy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Labels) != 1 || doc.Labels[0].ID != "bills" || !doc.Labels[0].Enabled || doc.Labels[0].Gmail != "Bills" {
+		t.Fatalf("unexpected labels after MCP mutations: %+v", doc.Labels)
+	}
+	if doc.Owner.Note != "English-first inbox." || len(doc.Owner.KnownSenders) != 1 || doc.Owner.KnownSenders[0] != "boss@example.com" {
+		t.Fatalf("unexpected owner after MCP owner update: %+v", doc.Owner)
+	}
+}
