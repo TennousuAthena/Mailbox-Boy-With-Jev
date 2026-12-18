@@ -12,8 +12,48 @@ import (
 	"mailboxboy/internal/imapx"
 	"mailboxboy/internal/mailbox"
 	"mailboxboy/internal/policy"
+	"mailboxboy/internal/store"
 	"mailboxboy/internal/taxonomy"
 )
+
+type storeCopyRefAdapter struct {
+	db *store.DB
+}
+
+func (a *storeCopyRefAdapter) GetCopyRef(scope string, key imapx.CopyRefKey, folder string) (imapx.CopyRef, bool, error) {
+	ref, ok, err := a.db.GetCopyRef(scope, key.SrcValidity, key.SrcUID, folder)
+	return imapx.CopyRef{UIDValidity: ref.DstValidity, UID: ref.DstUID}, ok, err
+}
+
+func (a *storeCopyRefAdapter) ListFolderCopyRefs(scope, folder string) (map[imapx.CopyRefKey]imapx.CopyRef, error) {
+	rows, err := a.db.ListFolderCopyRefs(scope, folder)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[imapx.CopyRefKey]imapx.CopyRef, len(rows))
+	for k, v := range rows {
+		out[imapx.CopyRefKey{SrcValidity: k.SrcValidity, SrcUID: k.SrcUID}] = imapx.CopyRef{
+			UIDValidity: v.DstValidity,
+			UID:         v.DstUID,
+		}
+	}
+	return out, nil
+}
+
+func (a *storeCopyRefAdapter) PutCopyRef(scope string, key imapx.CopyRefKey, folder string, dst imapx.CopyRef) error {
+	return a.db.PutCopyRef(scope, key.SrcValidity, key.SrcUID, folder, store.CopyRef{
+		DstValidity: dst.UIDValidity,
+		DstUID:      dst.UID,
+	})
+}
+
+func (a *storeCopyRefAdapter) DeleteCopyRef(scope string, key imapx.CopyRefKey, folder string) error {
+	return a.db.DeleteCopyRef(scope, key.SrcValidity, key.SrcUID, folder)
+}
+
+func (a *storeCopyRefAdapter) DeleteFolderCopyRefsByDest(scope, folder string, dstValidity uint32, dstUIDs []uint32) error {
+	return a.db.DeleteFolderCopyRefsByDest(scope, folder, dstValidity, dstUIDs)
+}
 
 func openBackend(ctx context.Context, explicitMode string) (mailbox.Client, error) {
 	mode, err := config.ResolveMode(explicitMode)
@@ -24,7 +64,17 @@ func openBackend(ctx context.Context, explicitMode string) (mailbox.Client, erro
 	case config.ModeStandalone:
 		return gmailx.NewBackend(ctx)
 	case config.ModeIMAP:
-		return imapx.NewFromEnv(ctx)
+		c, err := imapx.NewFromEnv(ctx)
+		if err != nil {
+			return nil, err
+		}
+		db, err := store.Open(config.DatabasePath())
+		if err != nil {
+			_ = c.Close()
+			return nil, err
+		}
+		c.SetCopyRefStore(&storeCopyRefAdapter{db: db}, db.Close)
+		return c, nil
 	default:
 		return nil, fmt.Errorf("unsupported mode %q", mode)
 	}

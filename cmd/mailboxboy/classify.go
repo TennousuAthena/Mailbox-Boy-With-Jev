@@ -35,6 +35,9 @@ func cmdClassify(ctx context.Context, explicitMode string, args []string) error 
 	if hasEML == hasID {
 		return fmt.Errorf("usage: mailboxboy classify --eml FILE | --id MSG_ID")
 	}
+	if apply && !hasID {
+		return fmt.Errorf("--apply requires --id")
+	}
 	doc, err := app.LoadTaxonomy()
 	if err != nil {
 		return err
@@ -96,14 +99,11 @@ func cmdClassify(ctx context.Context, explicitMode string, args []string) error 
 		return err
 	}
 	printDecision(messageID, email, doc, resp, dec)
-	if err := persistClassification(doc, messageID, threadID, cursor, email, resp, dec); err != nil {
-		return err
-	}
 	if apply {
-		if !hasID {
-			return fmt.Errorf("--apply requires --id")
-		}
 		if err := applyDecisionWithClient(ctx, mb, doc, messageID, dec, nil); err != nil {
+			return err
+		}
+		if err := persistClassification(doc, messageID, threadID, cursor, email, resp, dec); err != nil {
 			return err
 		}
 	}

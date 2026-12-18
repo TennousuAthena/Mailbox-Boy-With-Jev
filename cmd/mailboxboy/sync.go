@@ -181,18 +181,6 @@ func writeJSONStdout(v any) error {
 	return enc.Encode(v)
 }
 
-func syncAndClassify(ctx context.Context, mb mailbox.Client, max int64, apply, full, fromNow, quiet bool) error {
-	summary, err := runSync(ctx, mb, max, time.Time{}, config.Concurrency(), apply, full, fromNow, quiet, nil)
-	if err != nil {
-		return err
-	}
-	if !quiet || summary.Processed > 0 || summary.Skipped > 0 || summary.Failed > 0 {
-		fmt.Printf("classified %d messages (skipped=%d applied=%d failed=%d); mode=%s pack_mode=%s cursor=%s apply=%v\n",
-			summary.Processed, summary.Skipped, summary.Applied, summary.Failed, summary.Mode, summary.PackMode, summary.Cursor, summary.Apply)
-	}
-	return nil
-}
-
 var errSyncPreflightRequired = errors.New("run mailbox_sync with apply=false for the current mailbox and sync scope before using apply=true")
 
 type syncScope struct {
@@ -212,6 +200,10 @@ type syncPreflight struct {
 }
 
 func runSync(ctx context.Context, mb mailbox.Client, max int64, since time.Time, concurrency int, apply, full, fromNow, quiet bool, preflight *syncPreflight) (SyncSummary, error) {
+	return runSyncWithCheckpoint(ctx, mb, max, since, concurrency, apply, full, fromNow, quiet, preflight, nil)
+}
+
+func runSyncWithCheckpoint(ctx context.Context, mb mailbox.Client, max int64, since time.Time, concurrency int, apply, full, fromNow, quiet bool, preflight *syncPreflight, previewCursor *string) (SyncSummary, error) {
 	doc, err := app.LoadTaxonomy()
 	if err != nil {
 		return SyncSummary{}, err
@@ -224,7 +216,9 @@ func runSync(ctx context.Context, mb mailbox.Client, max int64, since time.Time,
 
 	cursorKey := mb.CursorKey()
 	var savedCursor string
-	if since.IsZero() && !full || preflight != nil {
+	if !apply && previewCursor != nil && *previewCursor != "" {
+		savedCursor = *previewCursor
+	} else if since.IsZero() && !full || preflight != nil {
 		savedCursor, err = db.Meta(cursorKey)
 		if err != nil {
 			return SyncSummary{}, err
@@ -234,7 +228,7 @@ func runSync(ctx context.Context, mb mailbox.Client, max int64, since time.Time,
 	if !since.IsZero() && max > 0 && max < math.MaxInt64 {
 		listMax++
 	}
-	ids, nextCursor, err := nextMessageIDs(ctx, mb, savedCursor, listMax, since, full, fromNow && apply)
+	ids, nextCursor, err := nextMessageIDs(ctx, mb, savedCursor, listMax, since, full, fromNow && (apply || previewCursor != nil))
 	if err != nil {
 		return SyncSummary{}, err
 	}
@@ -687,6 +681,9 @@ func runSync(ctx context.Context, mb mailbox.Client, max int64, since time.Time,
 		if err := db.SetMeta(cursorKey, nextCursor); err != nil {
 			return SyncSummary{}, err
 		}
+	}
+	if !apply && previewCursor != nil && !truncated && complete && nextCursor != "" {
+		*previewCursor = nextCursor
 	}
 	if !apply && preflight != nil && complete {
 		preflight.scope = &scope

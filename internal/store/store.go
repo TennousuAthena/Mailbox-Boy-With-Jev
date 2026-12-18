@@ -43,7 +43,7 @@ func Open(path string) (*DB, error) {
 		return nil, err
 	}
 	sqlDB.SetMaxOpenConns(1)
-	if _, err := sqlDB.Exec(`PRAGMA foreign_keys = ON;`); err != nil {
+	if _, err := sqlDB.Exec(`PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;`); err != nil {
 		_ = sqlDB.Close()
 		return nil, err
 	}
@@ -79,8 +79,85 @@ CREATE TABLE IF NOT EXISTS messages (
   answers_json TEXT,
   decision_json TEXT
 );
+CREATE TABLE IF NOT EXISTS imap_copy_refs (
+  scope TEXT NOT NULL,
+  src_validity INTEGER NOT NULL,
+  src_uid INTEGER NOT NULL,
+  folder TEXT NOT NULL,
+  dst_validity INTEGER NOT NULL,
+  dst_uid INTEGER NOT NULL,
+  PRIMARY KEY (scope, src_validity, src_uid, folder)
+);
 `)
 	return err
+}
+
+type CopyRef struct {
+	DstValidity uint32
+	DstUID      uint32
+}
+
+type CopyRefKey struct {
+	SrcValidity uint32
+	SrcUID      uint32
+}
+
+func (db *DB) GetCopyRef(scope string, srcValidity, srcUID uint32, folder string) (CopyRef, bool, error) {
+	var ref CopyRef
+	err := db.sql.QueryRow(`SELECT dst_validity, dst_uid FROM imap_copy_refs
+WHERE scope = ? AND src_validity = ? AND src_uid = ? AND folder = ?`,
+		scope, srcValidity, srcUID, folder).Scan(&ref.DstValidity, &ref.DstUID)
+	if err == sql.ErrNoRows {
+		return CopyRef{}, false, nil
+	}
+	return ref, err == nil, err
+}
+
+func (db *DB) ListFolderCopyRefs(scope, folder string) (map[CopyRefKey]CopyRef, error) {
+	rows, err := db.sql.Query(`SELECT src_validity, src_uid, dst_validity, dst_uid FROM imap_copy_refs
+WHERE scope = ? AND folder = ?`, scope, folder)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[CopyRefKey]CopyRef)
+	for rows.Next() {
+		var k CopyRefKey
+		var v CopyRef
+		if err := rows.Scan(&k.SrcValidity, &k.SrcUID, &v.DstValidity, &v.DstUID); err != nil {
+			return nil, err
+		}
+		out[k] = v
+	}
+	return out, rows.Err()
+}
+
+func (db *DB) PutCopyRef(scope string, srcValidity, srcUID uint32, folder string, dst CopyRef) error {
+	_, err := db.sql.Exec(`INSERT INTO imap_copy_refs(scope, src_validity, src_uid, folder, dst_validity, dst_uid)
+VALUES(?, ?, ?, ?, ?, ?)
+ON CONFLICT(scope, src_validity, src_uid, folder) DO UPDATE SET
+  dst_validity = excluded.dst_validity,
+  dst_uid = excluded.dst_uid`,
+		scope, srcValidity, srcUID, folder, dst.DstValidity, dst.DstUID)
+	return err
+}
+
+func (db *DB) DeleteCopyRef(scope string, srcValidity, srcUID uint32, folder string) error {
+	_, err := db.sql.Exec(`DELETE FROM imap_copy_refs
+WHERE scope = ? AND src_validity = ? AND src_uid = ? AND folder = ?`,
+		scope, srcValidity, srcUID, folder)
+	return err
+}
+
+func (db *DB) DeleteFolderCopyRefsByDest(scope, folder string, dstValidity uint32, dstUIDs []uint32) error {
+	for _, uid := range dstUIDs {
+		if _, err := db.sql.Exec(`DELETE FROM imap_copy_refs
+WHERE scope = ? AND folder = ? AND dst_validity = ? AND dst_uid = ?`,
+			scope, folder, dstValidity, uid); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (db *DB) Meta(key string) (string, error) {

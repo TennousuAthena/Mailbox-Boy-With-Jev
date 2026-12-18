@@ -27,6 +27,98 @@ import (
 
 const capGmailExt imap.Cap = "X-GM-EXT-1"
 
+// CopyRef identifies a copied message in a destination IMAP folder.
+type CopyRef struct {
+	UIDValidity uint32
+	UID         uint32
+}
+
+// CopyRefKey uniquely identifies a source message inside a scoped INBOX.
+type CopyRefKey struct {
+	SrcValidity uint32
+	SrcUID      uint32
+}
+
+// CopyRefStore persists source-to-destination UID mappings across COPY/remove
+// operations so byte-identical deliveries remain independently addressable.
+type CopyRefStore interface {
+	GetCopyRef(scope string, key CopyRefKey, folder string) (CopyRef, bool, error)
+	ListFolderCopyRefs(scope, folder string) (map[CopyRefKey]CopyRef, error)
+	PutCopyRef(scope string, key CopyRefKey, folder string, dst CopyRef) error
+	DeleteCopyRef(scope string, key CopyRefKey, folder string) error
+	DeleteFolderCopyRefsByDest(scope, folder string, dstValidity uint32, dstUIDs []uint32) error
+}
+
+type memCopyRefStore struct {
+	mu   sync.Mutex
+	refs map[string]map[string]map[CopyRefKey]CopyRef // scope -> folder -> key -> ref
+}
+
+func newMemCopyRefStore() *memCopyRefStore {
+	return &memCopyRefStore{refs: make(map[string]map[string]map[CopyRefKey]CopyRef)}
+}
+
+func (m *memCopyRefStore) GetCopyRef(scope string, key CopyRefKey, folder string) (CopyRef, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if f, ok := m.refs[scope][folder]; ok {
+		ref, exists := f[key]
+		return ref, exists, nil
+	}
+	return CopyRef{}, false, nil
+}
+
+func (m *memCopyRefStore) ListFolderCopyRefs(scope, folder string) (map[CopyRefKey]CopyRef, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[CopyRefKey]CopyRef)
+	for k, v := range m.refs[scope][folder] {
+		out[k] = v
+	}
+	return out, nil
+}
+
+func (m *memCopyRefStore) PutCopyRef(scope string, key CopyRefKey, folder string, dst CopyRef) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.refs[scope] == nil {
+		m.refs[scope] = make(map[string]map[CopyRefKey]CopyRef)
+	}
+	if m.refs[scope][folder] == nil {
+		m.refs[scope][folder] = make(map[CopyRefKey]CopyRef)
+	}
+	m.refs[scope][folder][key] = dst
+	return nil
+}
+
+func (m *memCopyRefStore) DeleteCopyRef(scope string, key CopyRefKey, folder string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if f, ok := m.refs[scope][folder]; ok {
+		delete(f, key)
+	}
+	return nil
+}
+
+func (m *memCopyRefStore) DeleteFolderCopyRefsByDest(scope, folder string, dstValidity uint32, dstUIDs []uint32) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	f, ok := m.refs[scope][folder]
+	if !ok {
+		return nil
+	}
+	kill := make(map[uint32]bool, len(dstUIDs))
+	for _, u := range dstUIDs {
+		kill[u] = true
+	}
+	for k, v := range f {
+		if v.UIDValidity == dstValidity && kill[v.UID] {
+			delete(f, k)
+		}
+	}
+	return nil
+}
+
 // Client implements mailbox.Client and mailbox.IdleWatcher over standard IMAP,
 // with automatic support for Gmail IMAP labels (X-GM-EXT-1), RFC 6154
 // SPECIAL-USE (\Junk) discovery, RFC 2971 ID (for 163/126 NetEase), and IDLE.
@@ -34,16 +126,18 @@ type Client struct {
 	cfg          config.IMAPConfig
 	messageScope string
 
-	mu          sync.Mutex
-	conn        *imapclient.Client
-	caps        imap.CapSet
-	delimiter   rune
-	isGmail     bool
-	spamMailbox string
-	mailboxes   map[string]struct{}
-	selected    string
-	selData     *imap.SelectData
-	selReadOnly bool
+	mu            sync.Mutex
+	conn          *imapclient.Client
+	caps          imap.CapSet
+	delimiter     rune
+	isGmail       bool
+	spamMailbox   string
+	mailboxes     map[string]struct{}
+	selected      string
+	selData       *imap.SelectData
+	selReadOnly   bool
+	copyRefs      CopyRefStore
+	copyRefCloser func() error
 }
 
 var (
@@ -69,11 +163,33 @@ func New(ctx context.Context, cfg config.IMAPConfig) (*Client, error) {
 		return nil, err
 	}
 	scope := sha256.Sum256([]byte(strings.Join([]string{strings.ToLower(cfg.Host), cfg.User, cfg.Inbox}, "\x00")))
-	c := &Client{cfg: cfg, messageScope: hex.EncodeToString(scope[:]), delimiter: '/'}
+	c := &Client{
+		cfg:          cfg,
+		messageScope: hex.EncodeToString(scope[:]),
+		delimiter:    '/',
+		copyRefs:     newMemCopyRefStore(),
+	}
 	if err := c.connect(ctx); err != nil {
 		return nil, err
 	}
 	return c, nil
+}
+
+// SetCopyRefStore attaches a persistent store for tracking per-source-UID
+// copies across CLI/MCP invocations. Optional closer is invoked on Close().
+func (c *Client) SetCopyRefStore(s CopyRefStore, closer func() error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.copyRefCloser != nil {
+		_ = c.copyRefCloser()
+		c.copyRefCloser = nil
+	}
+	if s == nil {
+		c.copyRefs = newMemCopyRefStore()
+		return
+	}
+	c.copyRefs = s
+	c.copyRefCloser = closer
 }
 
 // NewFromEnv loads IMAPConfig from environment / .env and connects.
@@ -92,7 +208,15 @@ func (c *Client) IdleEnabled() bool { return c.cfg.Idle }
 func (c *Client) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.closeLocked()
+	err := c.closeLocked()
+	if c.copyRefCloser != nil {
+		cerr := c.copyRefCloser()
+		c.copyRefCloser = nil
+		if err == nil {
+			err = cerr
+		}
+	}
+	return err
 }
 
 func (c *Client) closeLocked() error {
@@ -1070,10 +1194,7 @@ func (c *Client) identitiesLocked(set imap.NumSet) (map[imap.UID]messageIdentity
 	return identities, cmd.Close()
 }
 
-func (c *Client) matchingUIDsLocked(folder string, identity messageIdentity, readOnly bool) ([]imap.UID, error) {
-	if _, err := c.selectLocked(folder, readOnly); err != nil {
-		return nil, err
-	}
+func (c *Client) matchingUIDsInSelectedLocked(identity messageIdentity, readOnly bool) ([]imap.UID, error) {
 	criteria := &imap.SearchCriteria{}
 	if identity.headerID != "" {
 		criteria.Header = []imap.SearchCriteriaHeaderField{{Key: "Message-ID", Value: identity.headerID}}
@@ -1096,21 +1217,86 @@ func (c *Client) matchingUIDsLocked(folder string, identity messageIdentity, rea
 			matching = append(matching, uid)
 		}
 	}
+	sort.Slice(matching, func(i, j int) bool { return matching[i] < matching[j] })
 	return matching, nil
 }
 
-func (c *Client) removeFromFolderLocked(folder string, identity messageIdentity) error {
+func (c *Client) matchingUIDsLocked(folder string, identity messageIdentity, readOnly bool) ([]imap.UID, uint32, error) {
+	sel, err := c.selectLocked(folder, readOnly)
+	if err != nil {
+		return nil, 0, err
+	}
+	uids, err := c.matchingUIDsInSelectedLocked(identity, readOnly)
+	return uids, sel.UIDValidity, err
+}
+
+func (c *Client) removeFromFolderLocked(srcValidity uint32, srcUID imap.UID, folder string, identity messageIdentity) error {
 	if strings.EqualFold(folder, c.cfg.Inbox) {
 		return fmt.Errorf("cannot strip the source INBOX as a label")
 	}
+	key := CopyRefKey{SrcValidity: srcValidity, SrcUID: uint32(srcUID)}
 	if !c.mailboxExistsLocked(folder) {
+		_ = c.copyRefs.DeleteCopyRef(c.messageScope, key, folder)
 		return nil
 	}
-	uids, err := c.matchingUIDsLocked(folder, identity, false)
+	ref, hasRef, err := c.copyRefs.GetCopyRef(c.messageScope, key, folder)
+	if err != nil {
+		return err
+	}
+	sel, err := c.selectLocked(folder, false)
+	if err != nil {
+		return err
+	}
+	if hasRef && sel.UIDValidity == ref.UIDValidity {
+		targetUID := imap.UID(ref.UID)
+		ids, err := c.identitiesLocked(imap.UIDSetNum(targetUID))
+		if err != nil {
+			return err
+		}
+		dstID, ok := ids[targetUID]
+		if !ok {
+			// The tracked copy for this source UID is already gone; never fall back
+			// to deleting another byte-identical delivery's copy.
+			return c.copyRefs.DeleteCopyRef(c.messageScope, key, folder)
+		}
+		if dstID.digest != identity.digest {
+			return fmt.Errorf("cannot remove label from %q: tracked copy uid %d content mismatch", folder, targetUID)
+		}
+		if err := c.expungeUIDsLocked(imap.UIDSetNum(targetUID)); err != nil {
+			return err
+		}
+		return c.copyRefs.DeleteCopyRef(c.messageScope, key, folder)
+	}
+	if hasRef {
+		_ = c.copyRefs.DeleteCopyRef(c.messageScope, key, folder)
+	}
+
+	uids, err := c.matchingUIDsInSelectedLocked(identity, false)
 	if err != nil || len(uids) == 0 {
 		return err
 	}
-	return c.expungeUIDsLocked(imap.UIDSetNum(uids...))
+	refs, err := c.copyRefs.ListFolderCopyRefs(c.messageScope, folder)
+	if err != nil {
+		return err
+	}
+	claimed := make(map[uint32]bool, len(refs))
+	for otherKey, r := range refs {
+		if otherKey != key && r.UIDValidity == sel.UIDValidity {
+			claimed[r.UID] = true
+		}
+	}
+	var unclaimed []imap.UID
+	for _, u := range uids {
+		if !claimed[uint32(u)] {
+			unclaimed = append(unclaimed, u)
+		}
+	}
+	if len(unclaimed) == 0 {
+		return nil
+	}
+	// Remove at most one unclaimed copy for this source UID so sibling
+	// byte-identical deliveries retain their own copies.
+	return c.expungeUIDsLocked(imap.UIDSetNum(unclaimed[0]))
 }
 
 func (c *Client) Apply(ctx context.Context, id string, req mailbox.ApplyRequest) error {
@@ -1175,7 +1361,7 @@ func (c *Client) Apply(ctx context.Context, id string, req mailbox.ApplyRequest)
 				if folder == "" {
 					continue
 				}
-				if err := c.removeFromFolderLocked(folder, identity); err != nil {
+				if err := c.removeFromFolderLocked(sel.UIDValidity, uid, folder, identity); err != nil {
 					return fmt.Errorf("imap remove label %q: %w", label, err)
 				}
 			}
@@ -1192,7 +1378,7 @@ func (c *Client) Apply(ctx context.Context, id string, req mailbox.ApplyRequest)
 				if target == "" {
 					continue
 				}
-				if err := c.copyIdempotentLocked(uidSet, target, identity); err != nil {
+				if err := c.copyIdempotentLocked(sel.UIDValidity, uid, uidSet, target, identity); err != nil {
 					return fmt.Errorf("imap copy to %q: %w", target, err)
 				}
 			}
@@ -1228,7 +1414,7 @@ func (c *Client) Apply(ctx context.Context, id string, req mailbox.ApplyRequest)
 			if target == "" || strings.EqualFold(target, c.cfg.Inbox) {
 				continue
 			}
-			if err := c.copyIdempotentLocked(uidSet, target, identity); err != nil {
+			if err := c.copyIdempotentLocked(sel.UIDValidity, uid, uidSet, target, identity); err != nil {
 				return fmt.Errorf("imap copy to %q: %w", target, err)
 			}
 			copied = true
@@ -1318,12 +1504,28 @@ func (c *Client) ApplyBatch(ctx context.Context, items []mailbox.BatchApplyItem)
 			}
 			for _, target := range targetOrder {
 				set := byTarget[target]
-				if _, err := c.conn.Copy(*set, target).Wait(); err != nil {
+				copyData, err := c.conn.Copy(*set, target).Wait()
+				if err != nil {
 					if isTransientConnErr(err) {
 						return fmt.Errorf("imap batch copy to %q: %w", target, err)
 					}
 					for _, id := range byTargetIDs[target] {
 						failed[id] = fmt.Errorf("imap batch copy to %q: %w", target, err)
+					}
+					continue
+				}
+				if copyData != nil && copyData.UIDValidity != 0 {
+					srcNums, ok1 := copyData.SourceUIDs.Nums()
+					dstNums, ok2 := copyData.DestUIDs.Nums()
+					if ok1 && ok2 && len(srcNums) == len(dstNums) {
+						for i := range srcNums {
+							_ = c.copyRefs.PutCopyRef(
+								c.messageScope,
+								CopyRefKey{SrcValidity: sel.UIDValidity, SrcUID: uint32(srcNums[i])},
+								target,
+								CopyRef{UIDValidity: copyData.UIDValidity, UID: uint32(dstNums[i])},
+							)
+						}
 					}
 				}
 			}
@@ -1342,21 +1544,120 @@ func (c *Client) ApplyBatch(ctx context.Context, items []mailbox.BatchApplyItem)
 	return failed, nil
 }
 
-func (c *Client) copyIdempotentLocked(uidSet imap.UIDSet, target string, identity messageIdentity) error {
+func (c *Client) copyIdempotentLocked(srcValidity uint32, srcUID imap.UID, uidSet imap.UIDSet, target string, identity messageIdentity) error {
+	key := CopyRefKey{SrcValidity: srcValidity, SrcUID: uint32(srcUID)}
+	var (
+		beforeMatching []imap.UID
+		beforeValidity uint32
+		claimed        map[uint32]bool
+	)
 	if !c.isGmail {
-		matching, err := c.matchingUIDsLocked(target, identity, true)
+		ref, hasRef, err := c.copyRefs.GetCopyRef(c.messageScope, key, target)
 		if err != nil {
 			return err
+		}
+		if hasRef {
+			sel, err := c.selectLocked(target, true)
+			if err != nil {
+				return err
+			}
+			if sel.UIDValidity == ref.UIDValidity {
+				ids, err := c.identitiesLocked(imap.UIDSetNum(imap.UID(ref.UID)))
+				if err != nil {
+					return err
+				}
+				if dstID, ok := ids[imap.UID(ref.UID)]; ok && !dstID.deleted && dstID.digest == identity.digest {
+					_, err := c.selectLocked(c.cfg.Inbox, false)
+					return err
+				}
+			}
+			if err := c.copyRefs.DeleteCopyRef(c.messageScope, key, target); err != nil {
+				return err
+			}
+		}
+
+		matching, dstValidity, err := c.matchingUIDsLocked(target, identity, true)
+		if err != nil {
+			return err
+		}
+		beforeMatching = matching
+		beforeValidity = dstValidity
+		refs, err := c.copyRefs.ListFolderCopyRefs(c.messageScope, target)
+		if err != nil {
+			return err
+		}
+		claimed = make(map[uint32]bool, len(refs))
+		for otherKey, r := range refs {
+			if otherKey != key && r.UIDValidity == dstValidity {
+				claimed[r.UID] = true
+			}
+		}
+		for _, u := range matching {
+			if !claimed[uint32(u)] {
+				if err := c.copyRefs.PutCopyRef(c.messageScope, key, target, CopyRef{UIDValidity: dstValidity, UID: uint32(u)}); err != nil {
+					return err
+				}
+				_, err := c.selectLocked(c.cfg.Inbox, false)
+				return err
+			}
 		}
 		if _, err := c.selectLocked(c.cfg.Inbox, false); err != nil {
 			return err
 		}
-		if len(matching) > 0 {
-			return nil
+	}
+
+	copyData, err := c.conn.Copy(uidSet, target).Wait()
+	if err != nil {
+		return err
+	}
+	if copyData != nil && copyData.UIDValidity != 0 {
+		if dstNums, ok := copyData.DestUIDs.Nums(); ok && len(dstNums) == 1 {
+			return c.copyRefs.PutCopyRef(c.messageScope, key, target, CopyRef{
+				UIDValidity: copyData.UIDValidity,
+				UID:         uint32(dstNums[0]),
+			})
 		}
 	}
-	_, err := c.conn.Copy(uidSet, target).Wait()
-	return err
+	if !c.isGmail {
+		// Server omitted COPYUID; discover the newly created copy UID by diffing target.
+		afterMatching, afterValidity, err := c.matchingUIDsLocked(target, identity, true)
+		if err != nil {
+			return err
+		}
+		beforeSet := make(map[imap.UID]bool, len(beforeMatching))
+		if afterValidity == beforeValidity {
+			for _, u := range beforeMatching {
+				beforeSet[u] = true
+			}
+		} else {
+			refs, rerr := c.copyRefs.ListFolderCopyRefs(c.messageScope, target)
+			if rerr != nil {
+				return rerr
+			}
+			claimed = make(map[uint32]bool, len(refs))
+			for otherKey, r := range refs {
+				if otherKey != key && r.UIDValidity == afterValidity {
+					claimed[r.UID] = true
+				}
+			}
+		}
+		for i := len(afterMatching) - 1; i >= 0; i-- {
+			u := afterMatching[i]
+			if !beforeSet[u] && !claimed[uint32(u)] {
+				if err := c.copyRefs.PutCopyRef(c.messageScope, key, target, CopyRef{
+					UIDValidity: afterValidity,
+					UID:         uint32(u),
+				}); err != nil {
+					return err
+				}
+				break
+			}
+		}
+		if _, err := c.selectLocked(c.cfg.Inbox, false); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *Client) StripLabelWhere(ctx context.Context, removeName, amongName string) (int, error) {
@@ -1420,7 +1721,8 @@ func (c *Client) StripLabelWhere(ctx context.Context, removeName, amongName stri
 				return err
 			}
 		}
-		if _, err := c.selectLocked(removeBox, false); err != nil {
+		selRemove, err := c.selectLocked(removeBox, false)
+		if err != nil {
 			return err
 		}
 		ids, err := c.identitiesLocked(all)
@@ -1444,9 +1746,13 @@ func (c *Client) StripLabelWhere(ctx context.Context, removeName, amongName stri
 		if len(originals) > 0 && c.effectiveStrategyLocked() != "move" {
 			return fmt.Errorf("cannot strip label %q: some messages have no verified copy in INBOX", removeName)
 		}
+		var removedUIDs []uint32
 		if len(copies) > 0 {
 			if err := c.expungeUIDsLocked(imap.UIDSetNum(copies...)); err != nil {
 				return err
+			}
+			for _, u := range copies {
+				removedUIDs = append(removedUIDs, uint32(u))
 			}
 			removed += len(copies)
 		}
@@ -1454,7 +1760,13 @@ func (c *Client) StripLabelWhere(ctx context.Context, removeName, amongName stri
 			if err := c.moveUIDsLocked(imap.UIDSetNum(originals...), c.cfg.Inbox); err != nil {
 				return err
 			}
+			for _, u := range originals {
+				removedUIDs = append(removedUIDs, uint32(u))
+			}
 			removed += len(originals)
+		}
+		if len(removedUIDs) > 0 {
+			_ = c.copyRefs.DeleteFolderCopyRefsByDest(c.messageScope, removeBox, selRemove.UIDValidity, removedUIDs)
 		}
 		return nil
 	})

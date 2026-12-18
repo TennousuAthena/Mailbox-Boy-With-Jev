@@ -827,11 +827,11 @@ func dispatchMCPTool(ctx context.Context, defaultMode, name string, rawArgs json
 		if err != nil {
 			return nil, err
 		}
-		if err := persistClassification(doc, messageID, threadID, cursor, email, resp, dec); err != nil {
-			return nil, err
-		}
 		if args.Apply {
 			if err := applyDecisionWithClient(ctx, mb, doc, messageID, dec, nil); err != nil {
+				return nil, err
+			}
+			if err := persistClassification(doc, messageID, threadID, cursor, email, resp, dec); err != nil {
 				return nil, err
 			}
 		}

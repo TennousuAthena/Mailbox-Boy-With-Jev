@@ -98,15 +98,16 @@ func parseServeArgs(args []string) (serveOpts, error) {
 }
 
 type liveServer struct {
-	opts       serveOpts
-	mb         mailbox.Client
-	info       mailbox.Info
-	kick       chan struct{}
-	mu         sync.Mutex
-	lastSync   time.Time
-	lastErr    string
-	watchExp   time.Time
-	idleActive bool
+	opts         serveOpts
+	mb           mailbox.Client
+	info         mailbox.Info
+	kick         chan struct{}
+	mu           sync.Mutex
+	lastSync     time.Time
+	lastErr      string
+	watchExp     time.Time
+	idleActive   bool
+	dryRunCursor string
 }
 
 func cmdServe(ctx context.Context, explicitMode string, args []string) error {
@@ -130,8 +131,10 @@ func cmdServe(ctx context.Context, explicitMode string, args []string) error {
 	if err != nil {
 		info = mailbox.Info{Mode: mb.Mode()}
 	}
-	if err := labelsEnsureWithClient(ctx, mb); err != nil {
-		fmt.Fprintf(os.Stderr, "labels ensure: %v\n", err)
+	if opts.apply {
+		if err := labelsEnsureWithClient(ctx, mb); err != nil {
+			fmt.Fprintf(os.Stderr, "labels ensure: %v\n", err)
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
@@ -245,7 +248,14 @@ func (s *liveServer) request() {
 }
 
 func (s *liveServer) syncOnce(ctx context.Context) {
-	err := syncAndClassify(ctx, s.mb, s.opts.max, s.opts.apply, false, true, true)
+	var previewCursor *string
+	if !s.opts.apply {
+		s.mu.Lock()
+		cur := s.dryRunCursor
+		s.mu.Unlock()
+		previewCursor = &cur
+	}
+	summary, err := runSyncWithCheckpoint(ctx, s.mb, s.opts.max, time.Time{}, config.Concurrency(), s.opts.apply, false, true, true, nil, previewCursor)
 	s.mu.Lock()
 	s.lastSync = time.Now()
 	if err != nil {
@@ -254,8 +264,15 @@ func (s *liveServer) syncOnce(ctx context.Context) {
 		fmt.Fprintf(os.Stderr, "sync: %v\n", err)
 		return
 	}
+	if previewCursor != nil && *previewCursor != "" {
+		s.dryRunCursor = *previewCursor
+	}
 	s.lastErr = ""
 	s.mu.Unlock()
+	if summary.Processed > 0 || summary.Skipped > 0 || summary.Failed > 0 {
+		fmt.Printf("classified %d messages (skipped=%d applied=%d failed=%d); mode=%s pack_mode=%s cursor=%s apply=%v\n",
+			summary.Processed, summary.Skipped, summary.Applied, summary.Failed, summary.Mode, summary.PackMode, summary.Cursor, summary.Apply)
+	}
 }
 
 func (s *liveServer) registerWatch(ctx context.Context, pw mailbox.PushWatcher) error {

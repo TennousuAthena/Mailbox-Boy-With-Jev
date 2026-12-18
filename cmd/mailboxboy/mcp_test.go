@@ -387,6 +387,86 @@ func TestMCPSyncPreflightEmptyFailedAndChangedCursor(t *testing.T) {
 	}
 }
 
+func TestMCPClassifyDryRunDoesNotCacheBeforeApply(t *testing.T) {
+	mem := imapmemserver.New()
+	u := imapmemserver.NewUser("agent-user@example.com", "secret-pass")
+	if err := u.Create("INBOX", nil); err != nil {
+		t.Fatal(err)
+	}
+	rawMsg := "From: bursar@university.edu\r\nTo: agent-user@example.com\r\nMessage-ID: <cls-1@university.edu>\r\nSubject: Notice\r\nContent-Type: text/plain\r\n\r\nTuition due.\r\n"
+	if _, err := u.Append("INBOX", literalBytes{bytes.NewReader([]byte(rawMsg))}, &imap.AppendOptions{Time: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	mem.AddUser(u)
+	srv := imapserver.New(&imapserver.Options{
+		NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
+			return mem.NewSession(), nil, nil
+		},
+		Caps:         imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapUIDPlus: {}},
+		InsecureAuth: true,
+	})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close(); _ = ln.Close() })
+
+	tmp := t.TempDir()
+	t.Setenv("MAILBOXBOY_CONFIG_DIR", tmp)
+	t.Setenv("MAILBOXBOY_DATA_DIR", tmp)
+	t.Setenv("MAILBOXBOY_MODE", "imap")
+	t.Setenv("IMAP_HOST", ln.Addr().String())
+	t.Setenv("IMAP_USER", "agent-user@example.com")
+	t.Setenv("IMAP_PASS", "secret-pass")
+	t.Setenv("IMAP_TLS", "insecure")
+	startSyncTestClassifier(t, nil)
+	if _, err := app.InitTaxonomy(false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Dry-run classify via MCP must NOT persist into SQLite cache.
+	reqDry := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mailbox_classify","arguments":{"id":"1","apply":false}}}` + "\n"
+	var out bytes.Buffer
+	if err := serveMCP(context.Background(), "imap", strings.NewReader(reqDry), &out); err != nil {
+		t.Fatal(err)
+	}
+	var clsResp struct {
+		ID      string `json:"id"`
+		Applied bool   `json:"applied"`
+	}
+	if err := json.Unmarshal([]byte(extractMCPToolText(t, strings.TrimSpace(out.String()))), &clsResp); err != nil {
+		t.Fatal(err)
+	}
+	if clsResp.Applied || clsResp.ID == "" {
+		t.Fatalf("unexpected dry classify response: %+v", clsResp)
+	}
+	db, err := store.Open(config.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, exists, err := db.Get(clsResp.ID); err != nil || exists {
+		t.Fatalf("dry-run mailbox_classify cached %s: exists=%v err=%v", clsResp.ID, exists, err)
+	}
+
+	// Apply classify persists to SQLite only after remote apply succeeds.
+	reqApply := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mailbox_classify","arguments":{"id":"` + clsResp.ID + `","apply":true}}}` + "\n"
+	out.Reset()
+	if err := serveMCP(context.Background(), "imap", strings.NewReader(reqApply), &out); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(extractMCPToolText(t, strings.TrimSpace(out.String()))), &clsResp); err != nil {
+		t.Fatal(err)
+	}
+	if !clsResp.Applied {
+		t.Fatalf("expected applied=true, got %+v", clsResp)
+	}
+	if _, exists, err := db.Get(clsResp.ID); err != nil || !exists {
+		t.Fatalf("applied mailbox_classify did not persist %s: exists=%v err=%v", clsResp.ID, exists, err)
+	}
+}
+
 type emptySyncMailbox struct {
 	mailbox.Client
 	cursor  string

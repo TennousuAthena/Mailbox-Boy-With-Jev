@@ -752,3 +752,104 @@ func TestIMAPFetchBatchAndApplyBatch(t *testing.T) {
 		t.Fatalf("订阅 count = %d, want 2", n)
 	}
 }
+
+func TestIMAPDuplicateNoMessageIDDeliveriesTrackedIndependently(t *testing.T) {
+	env := startTestIMAP(t, true)
+	rawNoMsgID := "From: alerts@example.com\r\n" +
+		"To: tester@example.com\r\n" +
+		"Subject: Duplicate Alert\r\n" +
+		"Date: Fri, 18 Dec 2026 10:00:00 +0800\r\n" +
+		"Content-Type: text/plain; charset=UTF-8\r\n\r\n" +
+		"Byte-identical alert without Message-ID.\r\n"
+	env.appendRaw(t, "INBOX", rawNoMsgID)
+	env.appendRaw(t, "INBOX", rawNoMsgID)
+
+	ctx := context.Background()
+	sharedRefs := newMemCopyRefStore()
+
+	// Client 1 simulates a `sync --apply` session copying both deliveries to 待复核.
+	c1, err := New(ctx, config.IMAPConfig{
+		Host:      env.addr,
+		User:      "tester@example.com",
+		Pass:      "secret-pass",
+		TLSMode:   "insecure",
+		Inbox:     "INBOX",
+		LabelMode: "auto",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c1.SetCopyRefStore(sharedRefs, nil)
+
+	ids, _, err := c1.ListRecentIDs(ctx, 10)
+	if err != nil || len(ids) != 2 {
+		t.Fatalf("ListRecentIDs = %v, %v", ids, err)
+	}
+	if err := c1.EnsureLabels(ctx, []string{config.ReviewLabel}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Copy delivery 1 -> 1 copy in 待复核.
+	if err := c1.Apply(ctx, ids[0], mailbox.ApplyRequest{AddLabels: []string{config.ReviewLabel}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := env.countMessages(t, config.ReviewLabel); n != 1 {
+		t.Fatalf("after first delivery, 待复核 count = %d, want 1", n)
+	}
+
+	// Copy byte-identical delivery 2 -> must create a second independent copy (count = 2).
+	if err := c1.Apply(ctx, ids[1], mailbox.ApplyRequest{AddLabels: []string{config.ReviewLabel}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := env.countMessages(t, config.ReviewLabel); n != 2 {
+		t.Fatalf("after second identical delivery, 待复核 count = %d, want 2", n)
+	}
+
+	// Re-applying delivery 1 must stay idempotent (still 2 copies, not 3).
+	if err := c1.Apply(ctx, ids[0], mailbox.ApplyRequest{AddLabels: []string{config.ReviewLabel}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := env.countMessages(t, config.ReviewLabel); n != 2 {
+		t.Fatalf("after re-applying delivery 1, 待复核 count = %d, want 2", n)
+	}
+	_ = c1.Close()
+
+	// Client 2 simulates a separate `review --accept --apply` process sharing the persisted ref store.
+	c2, err := New(ctx, config.IMAPConfig{
+		Host:      env.addr,
+		User:      "tester@example.com",
+		Pass:      "secret-pass",
+		TLSMode:   "insecure",
+		Inbox:     "INBOX",
+		LabelMode: "auto",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+	c2.SetCopyRefStore(sharedRefs, nil)
+
+	// Accepting delivery 1 removes only its tracked copy; delivery 2's copy MUST survive.
+	if err := c2.Apply(ctx, ids[0], mailbox.ApplyRequest{RemoveLabels: []string{config.ReviewLabel}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := env.countMessages(t, config.ReviewLabel); n != 1 {
+		t.Fatalf("after accepting delivery 1, 待复核 count = %d, want 1", n)
+	}
+
+	// Accepting delivery 1 a second time (no-op) must NOT delete delivery 2's copy.
+	if err := c2.Apply(ctx, ids[0], mailbox.ApplyRequest{RemoveLabels: []string{config.ReviewLabel}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := env.countMessages(t, config.ReviewLabel); n != 1 {
+		t.Fatalf("after duplicate accept on delivery 1, 待复核 count = %d, want 1", n)
+	}
+
+	// Accepting delivery 2 removes the remaining copy cleanly.
+	if err := c2.Apply(ctx, ids[1], mailbox.ApplyRequest{RemoveLabels: []string{config.ReviewLabel}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := env.countMessages(t, config.ReviewLabel); n != 0 {
+		t.Fatalf("after accepting delivery 2, 待复核 count = %d, want 0", n)
+	}
+}

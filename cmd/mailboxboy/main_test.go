@@ -252,4 +252,40 @@ func TestCLIIMAPModeEndToEnd(t *testing.T) {
 	if n := checkCount("校园"); n != 1 {
 		t.Fatalf("校园 count after review = %d, want 1", n)
 	}
+
+	// Duplicate no-Message-ID deliveries: each gets its own tracked review copy across CLI calls.
+	dupNoID := "From: alerts@university.edu\r\n" +
+		"To: alice@example.com\r\n" +
+		"Subject: Duplicate notice\r\n" +
+		"Date: Fri, 18 Dec 2026 12:30:00 +0800\r\n" +
+		"Content-Type: text/plain; charset=UTF-8\r\n\r\n" +
+		"Identical reminder with no Message-ID header.\r\n"
+	if _, err := u.Append("INBOX", literalBytes{bytes.NewReader([]byte(dupNoID))}, &imap.AppendOptions{Time: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := u.Append("INBOX", literalBytes{bytes.NewReader([]byte(dupNoID))}, &imap.AppendOptions{Time: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"sync", "--max", "10", "--apply"}); err != nil {
+		t.Fatalf("sync duplicate deliveries: %v", err)
+	}
+	if n := checkCount("待复核"); n != 2 {
+		t.Fatalf("待复核 count for 2 identical deliveries = %d, want 2", n)
+	}
+	dupReviewRows, err := db.ListReview(10)
+	if err != nil || len(dupReviewRows) != 2 {
+		t.Fatalf("expected 2 review rows for duplicate deliveries, got %d err=%v", len(dupReviewRows), err)
+	}
+	if err := run([]string{"review", "--id", dupReviewRows[0].MessageID, "--accept", "--apply"}); err != nil {
+		t.Fatalf("review accept first duplicate: %v", err)
+	}
+	if n := checkCount("待复核"); n != 1 {
+		t.Fatalf("待复核 count after accepting 1st duplicate = %d, want 1", n)
+	}
+	if err := run([]string{"review", "--id", dupReviewRows[1].MessageID, "--accept", "--apply"}); err != nil {
+		t.Fatalf("review accept second duplicate: %v", err)
+	}
+	if n := checkCount("待复核"); n != 0 {
+		t.Fatalf("待复核 count after accepting 2nd duplicate = %d, want 0", n)
+	}
 }
