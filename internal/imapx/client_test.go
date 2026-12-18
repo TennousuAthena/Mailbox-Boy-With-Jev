@@ -641,7 +641,7 @@ func TestIMAPGmailCapabilityDetection(t *testing.T) {
 	ctx := context.Background()
 	c, err := New(ctx, config.IMAPConfig{
 		Host:      ln.Addr().String(),
-		User:      "me@gmail.com",
+		User:      "tester@example.com",
 		Pass:      "app-pass",
 		TLSMode:   "insecure",
 		LabelMode: "auto",
@@ -1193,8 +1193,12 @@ func TestIMAPGmailConditionalStripByXGMMSGID(t *testing.T) {
 	t.Cleanup(func() { _ = ln.Close() })
 
 	var (
-		mu       sync.Mutex
-		expunged = map[string][]string{}
+		mu              sync.Mutex
+		reviewRemoved   bool
+		storeCommands   []string
+		sawDeletedFlag  bool
+		sawExpungeCmd   bool
+		removedLabelsBy = map[string][]string{}
 	)
 	go func() {
 		for {
@@ -1231,19 +1235,32 @@ func TestIMAPGmailConditionalStripByXGMMSGID(t *testing.T) {
 						_, _ = fmt.Fprint(conn, "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n")
 						_, _ = fmt.Fprint(conn, "* LIST (\\HasNoChildren) \"/\" \"Work\"\r\n")
 						_, _ = fmt.Fprint(conn, "* LIST (\\HasNoChildren) \"/\" \"Review\"\r\n")
+						_, _ = fmt.Fprint(conn, "* LIST (\\HasNoChildren \\All) \"/\" \"[Gmail]/All Mail\"\r\n")
 						_, _ = fmt.Fprint(conn, "* LIST (\\HasNoChildren \\Junk) \"/\" \"[Gmail]/Spam\"\r\n")
 						_, _ = fmt.Fprintf(conn, "%s OK Success\r\n", tag)
 					case "EXAMINE", "SELECT":
 						selected = strings.Trim(rest, `"`)
 						switch selected {
 						case "Review":
-							_, _ = fmt.Fprint(conn, "* 1 EXISTS\r\n* OK [UIDVALIDITY 20] UIDs valid\r\n")
+							mu.Lock()
+							empty := reviewRemoved
+							mu.Unlock()
+							if empty {
+								_, _ = fmt.Fprint(conn, "* 0 EXISTS\r\n* OK [UIDVALIDITY 20] UIDs valid\r\n")
+							} else {
+								_, _ = fmt.Fprint(conn, "* 1 EXISTS\r\n* OK [UIDVALIDITY 20] UIDs valid\r\n")
+							}
 						case "Work":
 							_, _ = fmt.Fprint(conn, "* 2 EXISTS\r\n* OK [UIDVALIDITY 30] UIDs valid\r\n")
 						default:
 							_, _ = fmt.Fprint(conn, "* 2 EXISTS\r\n* OK [UIDVALIDITY 10] UIDs valid\r\n")
 						}
 						_, _ = fmt.Fprintf(conn, "%s OK [READ-WRITE] %s selected\r\n", tag, selected)
+					case "EXPUNGE":
+						mu.Lock()
+						sawExpungeCmd = true
+						mu.Unlock()
+						_, _ = fmt.Fprintf(conn, "%s OK Success\r\n", tag)
 					case "UID":
 						upper := strings.ToUpper(rest)
 						switch {
@@ -1252,6 +1269,10 @@ func TestIMAPGmailConditionalStripByXGMMSGID(t *testing.T) {
 							case "Review":
 								// Message with X-GM-MSGID 1000001 has both Review and Work (applied in Gmail Web; no local copy ref).
 								_, _ = fmt.Fprint(conn, "* 1 FETCH (X-GM-MSGID 1000001 UID 55 FLAGS (\\Seen))\r\n")
+								// Simulate another client removing Review immediately after the condition scan.
+								mu.Lock()
+								reviewRemoved = true
+								mu.Unlock()
 							case "Work":
 								// Work has both 1000001 (UID 71, matches Review) and 1000002 (UID 72, no Review).
 								_, _ = fmt.Fprint(conn, "* 1 FETCH (X-GM-MSGID 1000001 UID 71 FLAGS ())\r\n")
@@ -1259,14 +1280,20 @@ func TestIMAPGmailConditionalStripByXGMMSGID(t *testing.T) {
 							}
 							_, _ = fmt.Fprintf(conn, "%s OK Success\r\n", tag)
 						case strings.HasPrefix(upper, "STORE"):
+							mu.Lock()
+							storeCommands = append(storeCommands, rest)
+							if strings.Contains(upper, "\\DELETED") {
+								sawDeletedFlag = true
+							}
+							if strings.Contains(upper, "-X-GM-LABELS") {
+								removedLabelsBy[selected] = append(removedLabelsBy[selected], rest)
+							}
+							mu.Unlock()
 							_, _ = fmt.Fprintf(conn, "%s OK Success\r\n", tag)
 						case strings.HasPrefix(upper, "EXPUNGE"):
-							fields := strings.Fields(rest)
-							if len(fields) >= 2 {
-								mu.Lock()
-								expunged[selected] = append(expunged[selected], fields[1])
-								mu.Unlock()
-							}
+							mu.Lock()
+							sawExpungeCmd = true
+							mu.Unlock()
 							_, _ = fmt.Fprintf(conn, "%s OK Success\r\n", tag)
 						default:
 							_, _ = fmt.Fprintf(conn, "%s OK\r\n", tag)
@@ -1286,7 +1313,7 @@ func TestIMAPGmailConditionalStripByXGMMSGID(t *testing.T) {
 	ctx := context.Background()
 	c, err := New(ctx, config.IMAPConfig{
 		Host:      ln.Addr().String(),
-		User:      "me@gmail.com",
+		User:      "tester@example.com",
 		Pass:      "app-pass",
 		TLSMode:   "insecure",
 		LabelMode: "auto",
@@ -1296,7 +1323,14 @@ func TestIMAPGmailConditionalStripByXGMMSGID(t *testing.T) {
 	}
 	defer c.Close()
 
-	// Neither Work nor Review has any local copy record; StripLabelWhere must match by X-GM-MSGID.
+	// Refuses stripping Gmail system folders.
+	if _, err := c.StripLabelWhere(ctx, "[Gmail]/All Mail", ""); err == nil {
+		t.Fatal("expected error when attempting to strip [Gmail]/All Mail")
+	}
+
+	// Neither Work nor Review has any local copy record; another client removes Review
+	// between matching and writing. StripLabelWhere must match by X-GM-MSGID and remove
+	// Work using -X-GM-LABELS without ever sending \Deleted or EXPUNGE.
 	stripped, err := c.StripLabelWhere(ctx, "Work", "Review")
 	if err != nil {
 		t.Fatalf("StripLabelWhere(Work, Review) err = %v", err)
@@ -1305,9 +1339,12 @@ func TestIMAPGmailConditionalStripByXGMMSGID(t *testing.T) {
 		t.Fatalf("stripped = %d, want 1", stripped)
 	}
 	mu.Lock()
-	got := append([]string(nil), expunged["Work"]...)
-	mu.Unlock()
-	if len(got) != 1 || got[0] != "71" {
-		t.Fatalf("expunged UIDs in Work = %v, want [71] (only X-GM-MSGID 1000001)", got)
+	defer mu.Unlock()
+	if sawDeletedFlag || sawExpungeCmd {
+		t.Fatalf("Gmail label strip sent destructive command: deleted=%v expunge=%v stores=%v", sawDeletedFlag, sawExpungeCmd, storeCommands)
+	}
+	got := removedLabelsBy["Work"]
+	if len(got) != 1 || !strings.Contains(got[0], `71 -X-GM-LABELS.SILENT ("Work")`) {
+		t.Fatalf("Gmail label removal commands in Work = %v, want 71 -X-GM-LABELS.SILENT (\"Work\")", got)
 	}
 }

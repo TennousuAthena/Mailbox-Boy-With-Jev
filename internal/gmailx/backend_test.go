@@ -23,7 +23,7 @@ func TestBackendStandaloneAdapter(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/profile"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"emailAddress": "me@gmail.com",
+				"emailAddress": "tester@example.com",
 				"historyId":    "12345",
 			})
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/history"):
@@ -69,7 +69,7 @@ func TestBackendStandaloneAdapter(t *testing.T) {
 		t.Fatalf("mode=%q cursorKey=%q", b.Mode(), b.CursorKey())
 	}
 	info, err := b.Info(ctx)
-	if err != nil || info.Account != "me@gmail.com" || info.Mode != config.ModeStandalone {
+	if err != nil || info.Account != "tester@example.com" || info.Mode != config.ModeStandalone {
 		t.Fatalf("info=%+v err=%v", info, err)
 	}
 	cur, err := b.CurrentCursor(ctx)

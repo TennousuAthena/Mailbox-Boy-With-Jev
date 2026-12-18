@@ -8,12 +8,15 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf16"
 
 	"github.com/emersion/go-imap/v2"
+
+	"mailboxboy/internal/mailbox"
 )
 
 var (
@@ -26,6 +29,15 @@ var (
 	reUIDToken        = regexp.MustCompile(`(?i)\bUID\s+(\d+)\b`)
 	reGMMsgIDTok      = regexp.MustCompile(`(?i)\bX-GM-MSGID\s+(\d+)\b`)
 )
+
+func isGmailSystemMailbox(box, inbox string) bool {
+	low := strings.ToLower(strings.TrimSpace(box))
+	return strings.EqualFold(box, inbox) ||
+		strings.HasPrefix(low, "[gmail]/") ||
+		strings.HasPrefix(low, "[google mail]/") ||
+		low == "[gmail]" ||
+		low == "[google mail]"
+}
 
 // encodeMUTF7 encodes an IMAP mailbox name using RFC 3501 §5.1.3 Modified UTF-7.
 func encodeMUTF7(s string) string {
@@ -213,14 +225,17 @@ type gmailFolderIDs struct {
 	msgIDs      map[imap.UID]uint64
 }
 
-func (s *rawIMAPSession) examineGmailMsgIDs(folder string) (gmailFolderIDs, error) {
-	examLines, err := s.cmd("EXAMINE", encodeMUTF7(folder))
-	if err != nil {
-		return gmailFolderIDs{}, fmt.Errorf("imap examine %q: %w", folder, err)
+func (s *rawIMAPSession) openGmailFolder(folder string, readOnly bool) (exists int, uidValidity uint32, err error) {
+	verb := "SELECT"
+	if readOnly {
+		verb = "EXAMINE"
 	}
-	exists := -1
-	var uidValidity uint32
-	for _, l := range examLines {
+	lines, err := s.cmd(verb, encodeMUTF7(folder))
+	if err != nil {
+		return 0, 0, fmt.Errorf("imap %s %q: %w", strings.ToLower(verb), folder, err)
+	}
+	exists = -1
+	for _, l := range lines {
 		if m := reExistsLine.FindStringSubmatch(l); len(m) >= 2 {
 			if n, perr := strconv.Atoi(m[1]); perr == nil {
 				exists = n
@@ -231,6 +246,14 @@ func (s *rawIMAPSession) examineGmailMsgIDs(folder string) (gmailFolderIDs, erro
 				uidValidity = uint32(v)
 			}
 		}
+	}
+	return exists, uidValidity, nil
+}
+
+func (s *rawIMAPSession) fetchGmailFolderIDs(folder string, readOnly bool) (gmailFolderIDs, error) {
+	exists, uidValidity, err := s.openGmailFolder(folder, readOnly)
+	if err != nil {
+		return gmailFolderIDs{}, err
 	}
 	if exists == 0 {
 		return gmailFolderIDs{uidValidity: uidValidity, msgIDs: map[imap.UID]uint64{}}, nil
@@ -255,19 +278,15 @@ func (s *rawIMAPSession) examineGmailMsgIDs(folder string) (gmailFolderIDs, erro
 	return gmailFolderIDs{uidValidity: uidValidity, msgIDs: out}, nil
 }
 
-// fetchGmailMsgIDPairLocked queries Gmail's X-GM-MSGID extension for both the
-// condition and removal folders over a single read-only EXAMINE session so
-// conditional label stripping matches the exact underlying Gmail message even
-// when labels were applied outside MailboxBoy.
-func (c *Client) fetchGmailMsgIDPairLocked(ctx context.Context, amongBox, removeBox string) (among gmailFolderIDs, remove gmailFolderIDs, err error) {
+func (c *Client) withGmailExtSessionLocked(ctx context.Context, fn func(sess *rawIMAPSession) error) error {
 	host, _, err := net.SplitHostPort(c.cfg.Host)
 	if err != nil {
-		return gmailFolderIDs{}, gmailFolderIDs{}, fmt.Errorf("invalid IMAP_HOST %q: %w", c.cfg.Host, err)
+		return fmt.Errorf("invalid IMAP_HOST %q: %w", c.cfg.Host, err)
 	}
 	dialer := &net.Dialer{Timeout: 20 * time.Second}
 	rawConn, err := dialer.DialContext(ctx, "tcp", c.cfg.Host)
 	if err != nil {
-		return gmailFolderIDs{}, gmailFolderIDs{}, fmt.Errorf("dial imap %s: %w", c.cfg.Host, err)
+		return fmt.Errorf("dial imap %s: %w", c.cfg.Host, err)
 	}
 
 	tlsCfg := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
@@ -277,13 +296,13 @@ func (c *Client) fetchGmailMsgIDPairLocked(ctx context.Context, amongBox, remove
 		tlsConn := tls.Client(rawConn, tlsCfg)
 		if err := tlsConn.HandshakeContext(ctx); err != nil {
 			_ = rawConn.Close()
-			return gmailFolderIDs{}, gmailFolderIDs{}, fmt.Errorf("imap tls handshake %s: %w", c.cfg.Host, err)
+			return fmt.Errorf("imap tls handshake %s: %w", c.cfg.Host, err)
 		}
 		conn = tlsConn
 	case "starttls", "insecure":
 	default:
 		_ = rawConn.Close()
-		return gmailFolderIDs{}, gmailFolderIDs{}, fmt.Errorf("unsupported IMAP_TLS mode %q", c.cfg.TLSMode)
+		return fmt.Errorf("unsupported IMAP_TLS mode %q", c.cfg.TLSMode)
 	}
 	defer func() { _ = conn.Close() }()
 
@@ -303,19 +322,19 @@ func (c *Client) fetchGmailMsgIDPairLocked(ctx context.Context, amongBox, remove
 
 	greeting, err := sess.readLine()
 	if err != nil {
-		return gmailFolderIDs{}, gmailFolderIDs{}, fmt.Errorf("imap greeting: %w", err)
+		return fmt.Errorf("imap greeting: %w", err)
 	}
 	if !strings.HasPrefix(greeting, "* OK") && !strings.HasPrefix(greeting, "* PREAUTH") {
-		return gmailFolderIDs{}, gmailFolderIDs{}, fmt.Errorf("unexpected imap greeting: %s", greeting)
+		return fmt.Errorf("unexpected imap greeting: %s", greeting)
 	}
 
 	if c.cfg.TLSMode == "starttls" {
 		if _, err := sess.rawCmd("STARTTLS"); err != nil {
-			return gmailFolderIDs{}, gmailFolderIDs{}, err
+			return err
 		}
 		tlsConn := tls.Client(rawConn, tlsCfg)
 		if err := tlsConn.HandshakeContext(ctx); err != nil {
-			return gmailFolderIDs{}, gmailFolderIDs{}, fmt.Errorf("imap starttls handshake %s: %w", c.cfg.Host, err)
+			return fmt.Errorf("imap starttls handshake %s: %w", c.cfg.Host, err)
 		}
 		conn = tlsConn
 		sess.conn = tlsConn
@@ -324,20 +343,102 @@ func (c *Client) fetchGmailMsgIDPairLocked(ctx context.Context, amongBox, remove
 	}
 
 	if _, err := sess.cmd("LOGIN", c.cfg.User, c.cfg.Pass); err != nil {
-		return gmailFolderIDs{}, gmailFolderIDs{}, fmt.Errorf("imap login %s: %w", c.cfg.User, err)
+		return fmt.Errorf("imap login %s: %w", c.cfg.User, err)
 	}
 	defer func() { _, _ = sess.rawCmd("LOGOUT") }()
 
-	among, err = sess.examineGmailMsgIDs(amongBox)
-	if err != nil {
-		return gmailFolderIDs{}, gmailFolderIDs{}, err
+	return fn(sess)
+}
+
+// stripGmailLabelLocked removes removeBox from matching Gmail messages using
+// Gmail's native `UID STORE <uids> -X-GM-LABELS.SILENT (<label>)` extension so
+// messages are NEVER marked \Deleted or expunged (preventing permanent deletion
+// even if All Mail is hidden and auto-expunge is enabled in Gmail settings).
+func (c *Client) stripGmailLabelLocked(ctx context.Context, removeBox, amongBox string) (uidValidity uint32, removedUIDs []uint32, err error) {
+	if isGmailSystemMailbox(removeBox, c.cfg.Inbox) {
+		return 0, nil, fmt.Errorf("cannot strip Gmail system mailbox %q as a label", removeBox)
 	}
-	if len(among.msgIDs) == 0 {
-		return among, gmailFolderIDs{msgIDs: map[imap.UID]uint64{}}, nil
+	filterAmong := amongBox != "" && amongBox != removeBox
+	err = c.withGmailExtSessionLocked(ctx, func(sess *rawIMAPSession) error {
+		var amongSet map[uint64]bool
+		if filterAmong {
+			among, err := sess.fetchGmailFolderIDs(amongBox, true)
+			if err != nil {
+				return err
+			}
+			if len(among.msgIDs) == 0 {
+				return nil
+			}
+			amongSet = make(map[uint64]bool, len(among.msgIDs))
+			for _, gmID := range among.msgIDs {
+				amongSet[gmID] = true
+			}
+		}
+
+		// Select removeBox read-write on the same session so UIDVALIDITY and UIDs
+		// are validated atomically with the label removal write.
+		remove, err := sess.fetchGmailFolderIDs(removeBox, false)
+		if err != nil {
+			return err
+		}
+		if len(remove.msgIDs) == 0 {
+			return nil
+		}
+		if remove.uidValidity == 0 {
+			return fmt.Errorf("%w: %s did not report UIDVALIDITY", mailbox.ErrCursorExpired, removeBox)
+		}
+		uidValidity = remove.uidValidity
+
+		var targetUIDs []imap.UID
+		for uid, gmID := range remove.msgIDs {
+			if !filterAmong || amongSet[gmID] {
+				targetUIDs = append(targetUIDs, uid)
+			}
+		}
+		if len(targetUIDs) == 0 {
+			return nil
+		}
+		sort.Slice(targetUIDs, func(i, j int) bool { return targetUIDs[i] < targetUIDs[j] })
+		uidSet := imap.UIDSetNum(targetUIDs...)
+		labelAtom := quoteIMAPString(encodeMUTF7(removeBox))
+		if _, err := sess.rawCmd(fmt.Sprintf("UID STORE %s -X-GM-LABELS.SILENT (%s)", uidSet.String(), labelAtom)); err != nil {
+			return fmt.Errorf("imap gmail remove label %q: %w", removeBox, err)
+		}
+		removedUIDs = make([]uint32, 0, len(targetUIDs))
+		for _, u := range targetUIDs {
+			removedUIDs = append(removedUIDs, uint32(u))
+		}
+		return nil
+	})
+	return uidValidity, removedUIDs, err
+}
+
+// removeGmailLabelsFromInboxLocked removes user labels directly from a specific
+// INBOX UID via Gmail's `-X-GM-LABELS.SILENT` extension (never setting \Deleted
+// or expunging messages).
+func (c *Client) removeGmailLabelsFromInboxLocked(ctx context.Context, wantValidity uint32, uid imap.UID, folders []string) error {
+	labelAtoms := make([]string, 0, len(folders))
+	for _, folder := range folders {
+		if isGmailSystemMailbox(folder, c.cfg.Inbox) {
+			return fmt.Errorf("cannot remove Gmail system mailbox %q as a label", folder)
+		}
+		labelAtoms = append(labelAtoms, quoteIMAPString(encodeMUTF7(folder)))
 	}
-	remove, err = sess.examineGmailMsgIDs(removeBox)
-	if err != nil {
-		return gmailFolderIDs{}, gmailFolderIDs{}, err
+	if len(labelAtoms) == 0 {
+		return nil
 	}
-	return among, remove, nil
+	return c.withGmailExtSessionLocked(ctx, func(sess *rawIMAPSession) error {
+		_, validity, err := sess.openGmailFolder(c.cfg.Inbox, false)
+		if err != nil {
+			return err
+		}
+		if validity == 0 || validity != wantValidity {
+			return fmt.Errorf("%w: %s UIDVALIDITY mismatch (%d -> %d)", mailbox.ErrCursorExpired, c.cfg.Inbox, wantValidity, validity)
+		}
+		cmd := fmt.Sprintf("UID STORE %d -X-GM-LABELS.SILENT (%s)", uint32(uid), strings.Join(labelAtoms, " "))
+		if _, err := sess.rawCmd(cmd); err != nil {
+			return fmt.Errorf("imap gmail remove labels: %w", err)
+		}
+		return nil
+	})
 }

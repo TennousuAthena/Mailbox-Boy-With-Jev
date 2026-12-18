@@ -1354,20 +1354,44 @@ func (c *Client) Apply(ctx context.Context, id string, req mailbox.ApplyRequest)
 			}
 		}
 
-		// Remove user labels from their corresponding folders first (before INBOX UID moves).
+		// Remove user labels first (before INBOX UID moves).
 		if len(removeNames) > 0 {
-			for _, label := range removeNames {
-				folder := c.formatLabelMailboxLocked(label)
-				if folder == "" {
-					continue
+			if c.caps.Has(capGmailExt) {
+				var folders []string
+				for _, label := range removeNames {
+					folder := c.formatLabelMailboxLocked(label)
+					if folder == "" {
+						continue
+					}
+					if isGmailSystemMailbox(folder, c.cfg.Inbox) {
+						return fmt.Errorf("imap remove label %q: cannot remove system mailbox", label)
+					}
+					if c.mailboxExistsLocked(folder) {
+						folders = append(folders, folder)
+					}
 				}
-				if err := c.removeFromFolderLocked(sel.UIDValidity, uid, folder, identity); err != nil {
-					return fmt.Errorf("imap remove label %q: %w", label, err)
+				if len(folders) > 0 {
+					if err := c.removeGmailLabelsFromInboxLocked(ctx, sel.UIDValidity, uid, folders); err != nil {
+						return err
+					}
 				}
-			}
-			// Re-select INBOX for subsequent COPY/MOVE operations.
-			if _, err := c.selectLocked(c.cfg.Inbox, false); err != nil {
-				return err
+				for _, folder := range folders {
+					_ = c.copyRefs.DeleteCopyRef(c.messageScope, CopyRefKey{SrcValidity: sel.UIDValidity, SrcUID: uint32(uid)}, folder)
+				}
+			} else {
+				for _, label := range removeNames {
+					folder := c.formatLabelMailboxLocked(label)
+					if folder == "" {
+						continue
+					}
+					if err := c.removeFromFolderLocked(sel.UIDValidity, uid, folder, identity); err != nil {
+						return fmt.Errorf("imap remove label %q: %w", label, err)
+					}
+				}
+				// Re-select INBOX for subsequent COPY/MOVE operations.
+				if _, err := c.selectLocked(c.cfg.Inbox, false); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -1702,52 +1726,19 @@ func (c *Client) StripLabelWhere(ctx context.Context, removeName, amongName stri
 		filterAmong := amongBox != removeBox
 		amongIsInbox := filterAmong && strings.EqualFold(amongBox, c.cfg.Inbox)
 
-		// On Gmail (X-GM-EXT-1), match conditional strips directly via Gmail's
-		// native X-GM-MSGID message identifier so labels applied in Gmail Web/Mobile
-		// (without local copy records) match accurately and never rely on digests.
-		if filterAmong && c.caps.Has(capGmailExt) {
-			if !c.caps.Has(imap.CapUIDPlus) && !c.caps.Has(imap.CapIMAP4rev2) {
-				return fmt.Errorf("IMAP label removal unsupported: targeted expunge requires UIDPLUS or IMAP4rev2")
-			}
-			amongGM, removeGM, err := c.fetchGmailMsgIDPairLocked(ctx, amongBox, removeBox)
+		// On Gmail (X-GM-EXT-1), strip labels via `UID STORE -X-GM-LABELS.SILENT`
+		// (matching conditional strips by native `X-GM-MSGID`). This works even for
+		// labels applied outside MailboxBoy and NEVER sets \Deleted or runs EXPUNGE,
+		// preventing permanent deletion when All Mail is hidden from IMAP.
+		if c.caps.Has(capGmailExt) {
+			uidValidity, removedUIDs, err := c.stripGmailLabelLocked(ctx, removeBox, amongBox)
 			if err != nil {
 				return err
 			}
-			if len(amongGM.msgIDs) == 0 || len(removeGM.msgIDs) == 0 {
-				removed = 0
-				return nil
+			if len(removedUIDs) > 0 {
+				_ = c.copyRefs.DeleteFolderCopyRefsByDest(c.messageScope, removeBox, uidValidity, removedUIDs)
 			}
-			amongSet := make(map[uint64]bool, len(amongGM.msgIDs))
-			for _, gmID := range amongGM.msgIDs {
-				amongSet[gmID] = true
-			}
-			var copies []imap.UID
-			for uid, gmID := range removeGM.msgIDs {
-				if amongSet[gmID] {
-					copies = append(copies, uid)
-				}
-			}
-			if len(copies) == 0 {
-				removed = 0
-				return nil
-			}
-			sort.Slice(copies, func(i, j int) bool { return copies[i] < copies[j] })
-			selRemove, err := c.forceSelectLocked(removeBox, false)
-			if err != nil {
-				return err
-			}
-			if removeGM.uidValidity == 0 || selRemove.UIDValidity != removeGM.uidValidity {
-				return fmt.Errorf("%w: %s UIDVALIDITY mismatch during strip (%d -> %d)", mailbox.ErrCursorExpired, removeBox, removeGM.uidValidity, selRemove.UIDValidity)
-			}
-			if err := c.expungeUIDsLocked(imap.UIDSetNum(copies...)); err != nil {
-				return err
-			}
-			removedUIDs := make([]uint32, 0, len(copies))
-			for _, u := range copies {
-				removedUIDs = append(removedUIDs, uint32(u))
-			}
-			_ = c.copyRefs.DeleteFolderCopyRefsByDest(c.messageScope, removeBox, selRemove.UIDValidity, removedUIDs)
-			removed = len(copies)
+			removed = len(removedUIDs)
 			return nil
 		}
 

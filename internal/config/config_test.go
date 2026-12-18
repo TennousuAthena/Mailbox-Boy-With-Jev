@@ -43,8 +43,8 @@ func TestResolveMode(t *testing.T) {
 }
 
 func TestLoadIMAPConfigAndNormalize(t *testing.T) {
-	t.Setenv("IMAP_HOST", "imap.qq.com")
-	t.Setenv("IMAP_USER", "me@qq.com")
+	t.Setenv("IMAP_HOST", "imap.example.com")
+	t.Setenv("IMAP_USER", "tester@example.com")
 	t.Setenv("IMAP_PASS", "")
 	t.Setenv("IMAP_PASSWORD", "auth-code-123")
 	t.Setenv("IMAP_TLS", "tls")
@@ -52,7 +52,7 @@ func TestLoadIMAPConfigAndNormalize(t *testing.T) {
 	t.Setenv("IMAP_IDLE", "false")
 
 	cfg := LoadIMAPConfig()
-	if cfg.Host != "imap.qq.com:993" {
+	if cfg.Host != "imap.example.com:993" {
 		t.Fatalf("host = %q", cfg.Host)
 	}
 	if cfg.Pass != "auth-code-123" {
