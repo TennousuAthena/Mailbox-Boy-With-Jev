@@ -10,6 +10,10 @@ import (
 )
 
 func TestParseServeArgsDefaults(t *testing.T) {
+	t.Setenv("MAILBOXBOY_MODE", "")
+	t.Setenv("IMAP_HOST", "")
+	t.Setenv("IMAP_USER", "")
+	t.Setenv("IMAP_IDLE", "")
 	t.Setenv("MAILBOXBOY_LISTEN", "")
 	t.Setenv("MAILBOXBOY_POLL", "")
 	t.Setenv("GMAIL_PUBSUB_TOPIC", "")
@@ -18,18 +22,44 @@ func TestParseServeArgsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.listen != ":8080" || o.poll != 5*time.Second || !o.apply {
+	if o.mode != "standalone" || o.listen != ":8080" || o.poll != 5*time.Second || !o.apply || !o.idle {
 		t.Fatalf("%+v", o)
 	}
 }
 
 func TestParseServeArgsFlags(t *testing.T) {
-	o, err := parseServeArgs([]string{"--listen", "127.0.0.1:9", "--poll", "2s", "--no-apply", "--max", "7", "--topic", "projects/p/topics/t"})
+	t.Setenv("MAILBOXBOY_MODE", "")
+	t.Setenv("IMAP_HOST", "")
+	t.Setenv("IMAP_USER", "")
+	o, err := parseServeArgs([]string{"--mode", "imap", "--listen", "127.0.0.1:9", "--poll", "2s", "--no-apply", "--no-idle", "--max", "7", "--topic", "projects/p/topics/t"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.listen != "127.0.0.1:9" || o.poll != 2*time.Second || o.apply || o.max != 7 || o.topic != "projects/p/topics/t" {
+	if o.mode != "imap" || o.listen != "127.0.0.1:9" || o.poll != 2*time.Second || o.apply || o.idle || o.max != 7 || o.topic != "projects/p/topics/t" {
 		t.Fatalf("%+v", o)
+	}
+}
+
+func TestStatusReportsModeAndStrategy(t *testing.T) {
+	s := &liveServer{
+		opts:       serveOpts{mode: "imap", apply: true, poll: 5 * time.Second, idle: true},
+		kick:       make(chan struct{}, 1),
+		idleActive: true,
+	}
+	s.info.Backend = "imap.gmail.com:993"
+	s.info.Strategy = "gmail-labels"
+
+	req := httptest.NewRequest(http.MethodGet, "/status", nil)
+	rec := httptest.NewRecorder()
+	s.handleStatus(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status code %d", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{`"mode":"imap"`, `"strategy":"gmail-labels"`, `"idle_active":true`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("status body %s missing %s", body, want)
+		}
 	}
 }
 

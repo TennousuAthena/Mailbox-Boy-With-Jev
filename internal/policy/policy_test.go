@@ -182,6 +182,78 @@ func TestRoutineNoticeAloneIsNotReview(t *testing.T) {
 	}
 }
 
+func TestSafetyAboveThresholdNoDumpMarksReviewAndSecurity(t *testing.T) {
+	doc := mustDoc(t)
+	doc.Safety.Spam.DumpToGmailSpam = false
+	doc.Safety.Fraud.DumpToGmailSpam = false
+	email := mail.Email{FromAddress: "evil@phish.example"}
+	resp := &typesafe.Response{Answers: map[string]typesafe.Answer{
+		typesafe.QuestionSafetySpam:  noul(0.10),
+		typesafe.QuestionSafetyFraud: noul(0.95),
+		"label.finance":              noul(0.80),
+	}}
+	dec := policy.Decide(doc, email, resp)
+	if dec.DumpToSpam || dec.RemoveInbox {
+		t.Fatalf("must not dump when dump_to_gmail_spam=false: %+v", dec)
+	}
+	if !dec.NeedsReview {
+		t.Fatalf("expected NeedsReview: %+v", dec)
+	}
+	got := map[string]bool{}
+	for _, l := range dec.Labels {
+		got[l] = true
+	}
+	if !got[config.ReviewLabel] || !got[config.SecurityLabel] {
+		t.Fatalf("expected review and security labels, got %v", dec.Labels)
+	}
+}
+
+func TestCompactChoiceMultiLabelAndOther(t *testing.T) {
+	doc := mustDoc(t)
+	email := mail.Email{FromAddress: "bursar@university.edu"}
+	conf := 0.85
+	resp := &typesafe.Response{Answers: map[string]typesafe.Answer{
+		typesafe.QuestionSafetySpam:  noul(0.02),
+		typesafe.QuestionSafetyFraud: noul(0.02),
+		typesafe.QuestionChoiceCategory: {
+			Type:          "choice",
+			Choice:        "campus",
+			Confidence:    &conf,
+			Probabilities: map[string]float64{"campus": 0.58, "finance": 0.34, "other": 0.08},
+		},
+		"label.needs_reply":  noul(0.10),
+		"scale.notice_level": score(1, 0.85),
+	}}
+	dec := policy.Decide(doc, email, resp)
+	got := map[string]bool{}
+	for _, l := range dec.Labels {
+		got[l] = true
+	}
+	for _, want := range []string{"校园", "金融", "通知/重要"} {
+		if !got[want] {
+			t.Fatalf("missing %s in %v", want, dec.Labels)
+		}
+	}
+
+	// "other" dominant -> no review noise
+	respOther := &typesafe.Response{Answers: map[string]typesafe.Answer{
+		typesafe.QuestionSafetySpam:  noul(0.02),
+		typesafe.QuestionSafetyFraud: noul(0.02),
+		typesafe.QuestionChoiceCategory: {
+			Type:          "choice",
+			Choice:        "other",
+			Confidence:    &conf,
+			Probabilities: map[string]float64{"other": 0.85, "work": 0.15},
+		},
+		"label.needs_reply":  noul(0.05),
+		"scale.notice_level": score(0, 0.9),
+	}}
+	decOther := policy.Decide(doc, email, respOther)
+	if decOther.NeedsReview || len(decOther.Labels) != 0 {
+		t.Fatalf("expected clean no-label for other, got %+v", decOther)
+	}
+}
+
 func mustDoc(t *testing.T) taxonomy.Document {
 	t.Helper()
 	doc, err := taxonomy.Parse(configs.DefaultTaxonomy)

@@ -1,0 +1,564 @@
+package imapx
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
+	"github.com/emersion/go-imap/v2/imapserver"
+	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
+
+	"mailboxboy/internal/config"
+	"mailboxboy/internal/mailbox"
+)
+
+type testIMAPEnv struct {
+	addr   string
+	user   *imapmemserver.User
+	server *imapserver.Server
+	ln     net.Listener
+}
+
+func startTestIMAP(t *testing.T, createJunk bool) *testIMAPEnv {
+	t.Helper()
+	mem := imapmemserver.New()
+	u := imapmemserver.NewUser("tester@example.com", "secret-pass")
+	if err := u.Create("INBOX", nil); err != nil {
+		t.Fatal(err)
+	}
+	if createJunk {
+		if err := u.Create("Spam", &imap.CreateOptions{SpecialUse: []imap.MailboxAttr{imap.MailboxAttrJunk}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mem.AddUser(u)
+
+	srv := imapserver.New(&imapserver.Options{
+		NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
+			return mem.NewSession(), nil, nil
+		},
+		Caps: imap.CapSet{
+			imap.CapIMAP4rev1:  {},
+			imap.CapMove:       {},
+			imap.CapIdle:       {},
+			imap.CapUIDPlus:    {},
+			imap.CapSpecialUse: {},
+		},
+		InsecureAuth: true,
+	})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() {
+		_ = srv.Close()
+		_ = ln.Close()
+	})
+	return &testIMAPEnv{
+		addr:   ln.Addr().String(),
+		user:   u,
+		server: srv,
+		ln:     ln,
+	}
+}
+
+type bytesLiteral struct {
+	*bytes.Reader
+}
+
+func (b bytesLiteral) Size() int64 { return b.Reader.Size() }
+
+func (e *testIMAPEnv) appendRaw(t *testing.T, mbox string, raw string) imap.UID {
+	t.Helper()
+	data, err := e.user.Append(mbox, bytesLiteral{bytes.NewReader([]byte(raw))}, &imap.AppendOptions{Time: time.Now()})
+	if err != nil {
+		t.Fatalf("append to %s: %v", mbox, err)
+	}
+	return data.UID
+}
+
+func (e *testIMAPEnv) countMessages(t *testing.T, mbox string) uint32 {
+	t.Helper()
+	c, err := imapclient.DialInsecure(e.addr, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := c.Login("tester@example.com", "secret-pass").Wait(); err != nil {
+		t.Fatal(err)
+	}
+	sel, err := c.Select(mbox, &imap.SelectOptions{ReadOnly: true}).Wait()
+	if err != nil {
+		t.Fatalf("select %s: %v", mbox, err)
+	}
+	return sel.NumMessages
+}
+
+func (e *testIMAPEnv) flagsForUID(t *testing.T, mbox string, uid imap.UID) []imap.Flag {
+	t.Helper()
+	c, err := imapclient.DialInsecure(e.addr, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := c.Login("tester@example.com", "secret-pass").Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Select(mbox, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{Flags: true}).Collect()
+	if err != nil || len(msgs) == 0 {
+		t.Fatalf("fetch flags uid=%d: %v", uid, err)
+	}
+	return msgs[0].Flags
+}
+
+func sampleEML(msgID, from, subject, body string) string {
+	return "From: " + from + "\r\n" +
+		"To: tester@example.com\r\n" +
+		"Message-ID: <" + msgID + ">\r\n" +
+		"Subject: " + subject + "\r\n" +
+		"Date: Fri, 18 Dec 2026 10:00:00 +0800\r\n" +
+		"Content-Type: text/plain; charset=UTF-8\r\n\r\n" +
+		body + "\r\n"
+}
+
+func TestIMAPSyncFetchCopySpamAndStrip(t *testing.T) {
+	env := startTestIMAP(t, true)
+	uid1 := env.appendRaw(t, "INBOX", sampleEML("m1@example.com", "registrar@university.edu", "Tuition Notice", "Please pay tuition before Friday."))
+	uid2 := env.appendRaw(t, "INBOX", sampleEML("m2@example.com", "alert@phish.test", "Urgent Account Verify", "Click link to verify password immediately."))
+
+	ctx := context.Background()
+	c, err := New(ctx, config.IMAPConfig{
+		Host:      env.addr,
+		User:      "tester@example.com",
+		Pass:      "secret-pass",
+		TLSMode:   "insecure",
+		Inbox:     "INBOX",
+		LabelMode: "auto",
+		Idle:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	info, err := c.Info(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode != config.ModeIMAP || info.SpamMailbox != "Spam" || info.Strategy != "copy" {
+		t.Fatalf("unexpected info: %+v", info)
+	}
+
+	// ListRecentIDs returns newest first.
+	ids, cursor, err := c.ListRecentIDs(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 2 {
+		t.Fatalf("got %d ids, want 2 (%v)", len(ids), ids)
+	}
+	if cursor == "" {
+		t.Fatal("empty cursor")
+	}
+
+	// ListIDsSince returns all messages since yesterday.
+	sinceIDs, _, err := c.ListIDsSince(ctx, time.Now().AddDate(0, 0, -1), 0)
+	if err != nil || len(sinceIDs) != 2 {
+		t.Fatalf("ListIDsSince = %v err=%v, want 2", sinceIDs, err)
+	}
+
+	// Incremental sync with no new mail MUST return 0 messages (no RFC 3501 n:* off-by-one).
+	added, nextCur, err := c.AddedIDs(ctx, cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(added) != 0 || nextCur != cursor {
+		t.Fatalf("expected no added ids, got %v next=%q cur=%q", added, nextCur, cursor)
+	}
+
+	// Append a third message and verify incremental AddedIDs returns only UID 3.
+	uid3 := env.appendRaw(t, "INBOX", sampleEML("m3@example.com", "friend@example.com", "Dinner tonight?", "Are you free at 7pm?"))
+	added, nextCur, err = c.AddedIDs(ctx, cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(added) != 1 {
+		t.Fatalf("expected 1 added id, got %v", added)
+	}
+	_, _, parsedUID, err := ParseMessageID(added[0])
+	if err != nil || parsedUID != uid3 {
+		t.Fatalf("added[0] = %q (uid=%d), want uid %d", added[0], parsedUID, uid3)
+	}
+
+	// Wrong UIDVALIDITY must signal ErrCursorExpired.
+	if _, _, err := c.AddedIDs(ctx, "999999:1"); !errors.Is(err, mailbox.ErrCursorExpired) {
+		t.Fatalf("expected ErrCursorExpired, got %v", err)
+	}
+
+	// Fetch must parse RFC822 and MUST NOT mark message as \Seen (BODY.PEEK[]).
+	msg1, err := c.Fetch(ctx, ids[1]) // uid1
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg1.Email.FromAddress != "registrar@university.edu" || msg1.Email.Subject != "Tuition Notice" {
+		t.Fatalf("unexpected fetched email: %+v", msg1.Email)
+	}
+	for _, f := range env.flagsForUID(t, "INBOX", uid1) {
+		if f == imap.FlagSeen {
+			t.Fatal("Fetch unexpectedly marked unread message as \\Seen")
+		}
+	}
+
+	// Bare numeric UID also works for Fetch.
+	if _, err := c.Fetch(ctx, "1"); err != nil {
+		t.Fatalf("bare numeric uid fetch failed: %v", err)
+	}
+
+	// EnsureLabels creates Chinese and nested folders.
+	if err := c.EnsureLabels(ctx, []string{"校园", "通知/重要", "待复核", "安全"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Apply multi-label in copy mode: uid1 stays in INBOX and is copied to 校园 and 通知/重要.
+	if err := c.Apply(ctx, msg1.ID, mailbox.ApplyRequest{
+		AddLabels: []string{"校园", "通知/重要", "待复核"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n := env.countMessages(t, "校园"); n != 1 {
+		t.Fatalf("校园 count = %d, want 1", n)
+	}
+	if n := env.countMessages(t, "通知/重要"); n != 1 {
+		t.Fatalf("通知/重要 count = %d, want 1", n)
+	}
+
+	// Re-applying same labels on non-Gmail IMAP must be idempotent (no duplicate copies).
+	if err := c.Apply(ctx, msg1.ID, mailbox.ApplyRequest{
+		AddLabels: []string{"校园"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n := env.countMessages(t, "校园"); n != 1 {
+		t.Fatalf("校园 count after re-apply = %d, want 1 (idempotent)", n)
+	}
+
+	// Apply RemoveLabels removes 待复核 from msg1 without touching 校园 or INBOX.
+	if err := c.Apply(ctx, msg1.ID, mailbox.ApplyRequest{
+		RemoveLabels: []string{"待复核"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n := env.countMessages(t, "待复核"); n != 0 {
+		t.Fatalf("待复核 count after remove = %d, want 0", n)
+	}
+	if n := env.countMessages(t, "校园"); n != 1 {
+		t.Fatalf("校园 count should remain 1, got %d", n)
+	}
+
+	// DumpToSpam + RemoveInbox + 安全 label: uid2 gets copied to 安全 and moved from INBOX to Spam.
+	if err := c.Apply(ctx, ids[0], mailbox.ApplyRequest{
+		AddLabels:   []string{"安全"},
+		DumpToSpam:  true,
+		RemoveInbox: true,
+	}); err != nil {
+		t.Fatalf("spam dump apply: %v", err)
+	}
+	if n := env.countMessages(t, "安全"); n != 1 {
+		t.Fatalf("安全 count = %d, want 1", n)
+	}
+	if n := env.countMessages(t, "Spam"); n != 1 {
+		t.Fatalf("Spam count = %d, want 1", n)
+	}
+	if n := env.countMessages(t, "INBOX"); n != 2 { // uid1 + uid3 remain
+		t.Fatalf("INBOX count after spam move = %d, want 2 (uid2=%d moved)", n, uid2)
+	}
+
+	// StripLabelWhere: add 待复核 to uid1 and uid3; strip 待复核 only where 校园 is present.
+	if err := c.Apply(ctx, msg1.ID, mailbox.ApplyRequest{AddLabels: []string{"待复核"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Apply(ctx, added[0], mailbox.ApplyRequest{AddLabels: []string{"待复核"}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := env.countMessages(t, "待复核"); n != 2 {
+		t.Fatalf("待复核 count = %d, want 2", n)
+	}
+	stripped, err := c.StripLabelWhere(ctx, "待复核", "校园")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stripped != 1 {
+		t.Fatalf("stripped = %d, want 1", stripped)
+	}
+	if n := env.countMessages(t, "待复核"); n != 1 {
+		t.Fatalf("待复核 remaining = %d, want 1", n)
+	}
+	strippedAll, err := c.StripLabelWhere(ctx, "待复核", "待复核")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strippedAll != 1 || env.countMessages(t, "待复核") != 0 {
+		t.Fatalf("strip all = %d remaining=%d", strippedAll, env.countMessages(t, "待复核"))
+	}
+}
+
+func TestIMAPMoveMode(t *testing.T) {
+	env := startTestIMAP(t, true)
+	env.appendRaw(t, "INBOX", sampleEML("move1@example.com", "bank@example.com", "Statement", "Monthly bank statement"))
+
+	ctx := context.Background()
+	c, err := New(ctx, config.IMAPConfig{
+		Host:        env.addr,
+		User:        "tester@example.com",
+		Pass:        "secret-pass",
+		TLSMode:     "insecure",
+		Inbox:       "INBOX",
+		LabelMode:   "move",
+		LabelPrefix: "MailboxBoy/",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	ids, _, err := c.ListRecentIDs(ctx, 10)
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("list recent: %v %v", ids, err)
+	}
+	if err := c.Apply(ctx, ids[0], mailbox.ApplyRequest{
+		AddLabels: []string{"金融", "通知/重要"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n := env.countMessages(t, "INBOX"); n != 0 {
+		t.Fatalf("INBOX count after move = %d, want 0", n)
+	}
+	if n := env.countMessages(t, "MailboxBoy/金融"); n != 1 {
+		t.Fatalf("MailboxBoy/金融 count = %d, want 1", n)
+	}
+}
+
+func TestIMAPWatchIdle(t *testing.T) {
+	env := startTestIMAP(t, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	c, err := New(ctx, config.IMAPConfig{
+		Host:    env.addr,
+		User:    "tester@example.com",
+		Pass:    "secret-pass",
+		TLSMode: "insecure",
+		Inbox:   "INBOX",
+		Idle:    true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	events := make(chan struct{}, 4)
+	done := make(chan error, 1)
+	go func() {
+		done <- c.WatchIdle(ctx, func() {
+			select {
+			case events <- struct{}{}:
+			default:
+			}
+		})
+	}()
+
+	// Give IDLE session a moment to enter IDLE state.
+	time.Sleep(150 * time.Millisecond)
+	env.appendRaw(t, "INBOX", sampleEML("idle1@example.com", "a@b.c", "Push", "Hello IDLE"))
+
+	select {
+	case <-events:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for IDLE notification")
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("WatchIdle did not exit promptly on context cancel")
+	}
+}
+
+func TestIMAPGmailCapabilityDetection(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	sawID := make(chan bool, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = fmt.Fprint(conn, "* OK Gimap ready for requests\r\n")
+		sc := bufio.NewScanner(conn)
+		gotID := false
+		for sc.Scan() {
+			line := sc.Text()
+			parts := strings.SplitN(line, " ", 3)
+			if len(parts) < 2 {
+				continue
+			}
+			tag, cmd := parts[0], strings.ToUpper(parts[1])
+			switch cmd {
+			case "LOGIN":
+				_, _ = fmt.Fprintf(conn, "%s OK Success\r\n", tag)
+			case "CAPABILITY":
+				_, _ = fmt.Fprint(conn, "* CAPABILITY IMAP4rev1 UNSELECT IDLE NAMESPACE QUOTA ID XLIST CHILDREN X-GM-EXT-1 UIDPLUS MOVE SPECIAL-USE\r\n")
+				_, _ = fmt.Fprintf(conn, "%s OK Success\r\n", tag)
+			case "ID":
+				gotID = true
+				_, _ = fmt.Fprint(conn, "* ID (\"name\" \"GImap\")\r\n")
+				_, _ = fmt.Fprintf(conn, "%s OK Success\r\n", tag)
+			case "LIST":
+				_, _ = fmt.Fprint(conn, "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n")
+				_, _ = fmt.Fprint(conn, "* LIST (\\HasNoChildren \\Junk) \"/\" \"[Gmail]/Spam\"\r\n")
+				_, _ = fmt.Fprintf(conn, "%s OK Success\r\n", tag)
+			case "LOGOUT":
+				_, _ = fmt.Fprint(conn, "* BYE LOGOUT Requested\r\n")
+				_, _ = fmt.Fprintf(conn, "%s OK Good day\r\n", tag)
+				sawID <- gotID
+				return
+			default:
+				_, _ = fmt.Fprintf(conn, "%s OK\r\n", tag)
+			}
+		}
+		sawID <- gotID
+	}()
+
+	ctx := context.Background()
+	c, err := New(ctx, config.IMAPConfig{
+		Host:      ln.Addr().String(),
+		User:      "me@gmail.com",
+		Pass:      "app-pass",
+		TLSMode:   "insecure",
+		LabelMode: "auto",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := c.Info(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
+
+	if info.Strategy != "gmail-labels" {
+		t.Fatalf("strategy = %q, want gmail-labels", info.Strategy)
+	}
+	if info.SpamMailbox != "[Gmail]/Spam" {
+		t.Fatalf("spamMailbox = %q, want [Gmail]/Spam", info.SpamMailbox)
+	}
+	select {
+	case ok := <-sawID:
+		if !ok {
+			t.Fatal("expected client to send RFC 2971 ID when server advertises ID")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timeout waiting for server goroutine")
+	}
+}
+
+func TestIMAPFetchBatchAndApplyBatch(t *testing.T) {
+	env := startTestIMAP(t, true)
+	uid1 := env.appendRaw(t, "INBOX", sampleEML("b1@example.com", "a@university.edu", "Course 1", "Campus body 1"))
+	uid2 := env.appendRaw(t, "INBOX", sampleEML("b2@example.com", "b@university.edu", "Course 2", "Campus body 2"))
+	uid3 := env.appendRaw(t, "INBOX", sampleEML("b3@example.com", "bank@example.com", "Bank Statement", "Finance body 3"))
+
+	ctx := context.Background()
+	c, err := New(ctx, config.IMAPConfig{
+		Host:      env.addr,
+		User:      "tester@example.com",
+		Pass:      "secret-pass",
+		TLSMode:   "insecure",
+		Inbox:     "INBOX",
+		LabelMode: "auto",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	ids, _, err := c.ListRecentIDs(ctx, 10)
+	if err != nil || len(ids) != 3 {
+		t.Fatalf("ListRecentIDs = %v err=%v", ids, err)
+	}
+
+	// FetchBatch must return all 3 messages in one round-trip and MUST NOT set \Seen.
+	fetched, err := c.FetchBatch(ctx, ids)
+	if err != nil {
+		t.Fatalf("FetchBatch: %v", err)
+	}
+	if len(fetched) != 3 {
+		t.Fatalf("FetchBatch returned %d messages, want 3", len(fetched))
+	}
+	for _, u := range []imap.UID{uid1, uid2, uid3} {
+		for _, f := range env.flagsForUID(t, "INBOX", u) {
+			if f == imap.FlagSeen {
+				t.Fatalf("FetchBatch marked uid %d as \\Seen", u)
+			}
+		}
+	}
+
+	if err := c.EnsureLabels(ctx, []string{"校园", "金融", "通知/普通"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Standard non-Gmail path (slowItems fallback with idempotent dedup).
+	failed, err := c.ApplyBatch(ctx, []mailbox.BatchApplyItem{
+		{ID: ids[2], Req: mailbox.ApplyRequest{AddLabels: []string{"校园", "通知/普通"}}},
+		{ID: ids[1], Req: mailbox.ApplyRequest{AddLabels: []string{"校园"}}},
+		{ID: ids[0], Req: mailbox.ApplyRequest{AddLabels: []string{"金融"}}},
+	})
+	if err != nil || len(failed) != 0 {
+		t.Fatalf("ApplyBatch (standard) failed=%v err=%v", failed, err)
+	}
+	if n := env.countMessages(t, "校园"); n != 2 {
+		t.Fatalf("校园 count = %d, want 2", n)
+	}
+	if n := env.countMessages(t, "金融"); n != 1 {
+		t.Fatalf("金融 count = %d, want 1", n)
+	}
+	if n := env.countMessages(t, "通知/普通"); n != 1 {
+		t.Fatalf("通知/普通 count = %d, want 1", n)
+	}
+
+	// Gmail grouped UID COPY fast path (simulate isGmail=true against imapmemserver).
+	c.mu.Lock()
+	c.isGmail = true
+	c.mu.Unlock()
+	if err := c.EnsureLabels(ctx, []string{"订阅"}); err != nil {
+		t.Fatal(err)
+	}
+	failed, err = c.ApplyBatch(ctx, []mailbox.BatchApplyItem{
+		{ID: ids[2], Req: mailbox.ApplyRequest{AddLabels: []string{"订阅"}}},
+		{ID: ids[1], Req: mailbox.ApplyRequest{AddLabels: []string{"订阅"}}},
+	})
+	if err != nil || len(failed) != 0 {
+		t.Fatalf("ApplyBatch (gmail fast path) failed=%v err=%v", failed, err)
+	}
+	if n := env.countMessages(t, "订阅"); n != 2 {
+		t.Fatalf("订阅 count = %d, want 2", n)
+	}
+}

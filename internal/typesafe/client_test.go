@@ -68,3 +68,95 @@ func TestSystemOneRetryAndParse(t *testing.T) {
 		t.Fatalf("noul=%v", resp.Answers["safety.spam"].Noul)
 	}
 }
+
+func TestStartLuxLocalDefaultsAndControls(t *testing.T) {
+	t.Setenv("STARTLUX_ENDPOINT", "")
+	t.Setenv("DECISION_ENDPOINT", "")
+	t.Setenv("TYPESAFE_ENDPOINT", "")
+	t.Setenv("STARTLUX_API_KEY", "")
+	t.Setenv("DECISION_API_KEY", "")
+	t.Setenv("TYPESAFE_API_KEY", "")
+	t.Setenv("STARTLUX_MODEL", "")
+	t.Setenv("STARTLUX_THINK_MODE", "")
+	t.Setenv("STARTLUX_GATE", "")
+	t.Setenv("STARTLUX_THINK_BUDGET", "")
+	t.Setenv("STARTLUX_MIX", "")
+
+	c, err := NewClient()
+	if err != nil {
+		t.Fatalf("local StartLux should not require API key: %v", err)
+	}
+	if c.Endpoint != "http://127.0.0.1:8000/v1/systemone" {
+		t.Fatalf("default endpoint = %q", c.Endpoint)
+	}
+	if c.APIKey != "" {
+		t.Fatalf("expected empty api key, got %q", c.APIKey)
+	}
+	if got := NormalizeEndpoint("http://127.0.0.1:8000"); got != "http://127.0.0.1:8000/v1/systemone" {
+		t.Fatalf("normalize bare = %q", got)
+	}
+	if got := NormalizeEndpoint("http://127.0.0.1:8000/v1/decisions"); got != "http://127.0.0.1:8000/v1/decisions" {
+		t.Fatalf("normalize decisions = %q", got)
+	}
+
+	var gotReq Request
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		if err := json.NewDecoder(r.Body).Decode(&gotReq); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "StartLux-Decision-v1.1-4B-AutoThink",
+			"answers": map[string]any{
+				"safety.spam": map[string]any{"type": "noul", "noul": 0.02},
+			},
+			"usage": map[string]any{"input_tokens": 50, "output_tokens": 0},
+		})
+	}))
+	defer srv.Close()
+
+	t.Setenv("STARTLUX_ENDPOINT", srv.URL)
+	t.Setenv("STARTLUX_THINK_MODE", "auto")
+	t.Setenv("STARTLUX_GATE", "0.7")
+	t.Setenv("STARTLUX_THINK_BUDGET", "512")
+
+	c2, err := NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := NoulQuestion("Is spam?", "yes", "no")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c2.SystemOne(t.Context(), Request{
+		Model: DefaultModel,
+		State: State{
+			SchemaVersion: StateSchemaVersion,
+			Email: EmailState{
+				FromName: "A", FromAddress: "a@b.c", To: []string{"c@d.e"},
+				Subject: "s", Date: "d", BodyText: "hello", Snippet: "hello",
+			},
+			Owner: OwnerState{
+				Addresses: []string{"c@d.e"}, Note: "note",
+				KnownSenders: []string{}, CampusDomains: []string{},
+			},
+			Taxonomy: map[string]TaxonomyTerm{"spam": {Name: "垃圾邮件", Description: "bulk ads"}},
+		},
+		Questions: map[string]Question{"safety.spam": q},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotAuth != "" {
+		t.Fatalf("expected no Authorization header for local StartLux, got %q", gotAuth)
+	}
+	if gotReq.ThinkMode != "auto" || gotReq.Gate == nil || *gotReq.Gate != 0.7 || gotReq.ThinkBudget == nil || *gotReq.ThinkBudget != 512 {
+		t.Fatalf("unexpected StartLux controls: %+v", gotReq)
+	}
+	if resp.Model != "StartLux-Decision-v1.1-4B-AutoThink" {
+		t.Fatalf("resp.Model = %q", resp.Model)
+	}
+}

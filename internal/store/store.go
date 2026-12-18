@@ -169,7 +169,7 @@ func (db *DB) ListReview(limit int) ([]Record, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := db.sql.Query(`SELECT id, thread_id, from_address, subject, date, snippet, labels_json, pack_version
+	rows, err := db.sql.Query(`SELECT id, thread_id, from_address, subject, date, snippet, labels_json, pack_version, answers_json, decision_json
 FROM messages WHERE needs_review = 1 ORDER BY classified_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -179,7 +179,7 @@ FROM messages WHERE needs_review = 1 ORDER BY classified_at DESC LIMIT ?`, limit
 	for rows.Next() {
 		var r Record
 		var labels string
-		if err := rows.Scan(&r.MessageID, &r.ThreadID, &r.FromAddress, &r.Subject, &r.Date, &r.Snippet, &labels, &r.PackVersion); err != nil {
+		if err := rows.Scan(&r.MessageID, &r.ThreadID, &r.FromAddress, &r.Subject, &r.Date, &r.Snippet, &labels, &r.PackVersion, &r.AnswersJSON, &r.DecisionJSON); err != nil {
 			return nil, err
 		}
 		r.NeedsReview = true
@@ -187,6 +187,15 @@ FROM messages WHERE needs_review = 1 ORDER BY classified_at DESC LIMIT ?`, limit
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+func (db *DB) Stats() (total, needsReview, dumped int, err error) {
+	err = db.sql.QueryRow(`SELECT
+		COUNT(*),
+		COALESCE(SUM(CASE WHEN needs_review != 0 THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN dump_to_spam != 0 THEN 1 ELSE 0 END), 0)
+	FROM messages`).Scan(&total, &needsReview, &dumped)
+	return total, needsReview, dumped, err
 }
 
 func EncodeDecision(d policy.Decision) string {

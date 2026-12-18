@@ -8,7 +8,7 @@
   "properties": {
     "model": {
       "type": "string",
-      "const": "jev-1.13.0"
+      "minLength": 1
     },
     "state": {
       "$ref": "https://mailboxboy.dev/schemas/mailboxboy-state.v1.json"
@@ -20,8 +20,27 @@
       "patternProperties": {
         "^safety\\.(spam|fraud)$": { "$ref": "#/$defs/noulQuestion" },
         "^label\\.[a-z][a-z0-9_]*$": { "$ref": "#/$defs/noulQuestion" },
-        "^scale\\.[a-z][a-z0-9_]*$": { "$ref": "#/$defs/scoreQuestion" }
+        "^scale\\.[a-z][a-z0-9_]*$": { "$ref": "#/$defs/scoreQuestion" },
+        "^choice\\.[a-z][a-z0-9_]*$": { "$ref": "#/$defs/choiceQuestion" }
       }
+    },
+    "think_mode": {
+      "type": "string",
+      "enum": ["auto", "never", "always", "hybrid", "plain", "think"]
+    },
+    "gate": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "think_budget": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "mix": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
     }
   },
   "$defs": {
@@ -54,6 +73,20 @@
           "type": "array",
           "minItems": 2,
           "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "choiceQuestion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "instructions", "criteria"],
+      "properties": {
+        "type": { "const": "choice" },
+        "instructions": { "type": "string", "minLength": 1 },
+        "criteria": {
+          "type": "object",
+          "minProperties": 2,
+          "additionalProperties": { "type": "string", "minLength": 1 }
         }
       }
     }

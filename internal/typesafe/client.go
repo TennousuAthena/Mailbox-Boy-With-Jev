@@ -8,6 +8,7 @@ import (
 	"io"
 	"math/rand"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -33,28 +34,113 @@ func DefaultRetryPolicy() RetryPolicy {
 }
 
 type Client struct {
-	Endpoint   string
-	APIKey     string
-	HTTPClient *http.Client
-	Retry      RetryPolicy
+	Endpoint    string
+	Model       string
+	APIKey      string
+	ThinkMode   string
+	Gate        *float64
+	ThinkBudget *int
+	Mix         *float64
+	HTTPClient  *http.Client
+	Retry       RetryPolicy
+}
+
+// NormalizeEndpoint turns a bare base URL (e.g. "http://127.0.0.1:8080") into
+// "<base>/v1/systemone" while leaving explicit paths (e.g. "/v1/decisions" or
+// "/v1/systemone") untouched.
+func NormalizeEndpoint(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return DefaultEndpoint
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	if u.Path == "" || u.Path == "/" {
+		u.Path = "/v1/systemone"
+		return u.String()
+	}
+	return raw
+}
+
+func firstNonEmptyEnv(keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func NewClient() (*Client, error) {
-	key := strings.TrimSpace(os.Getenv("TYPESAFE_API_KEY"))
-	if key == "" {
-		return nil, fmt.Errorf("TYPESAFE_API_KEY is not set")
+	endpoint := NormalizeEndpoint(firstNonEmptyEnv("STARTLUX_ENDPOINT", "DECISION_ENDPOINT", "TYPESAFE_ENDPOINT"))
+	model := firstNonEmptyEnv("STARTLUX_MODEL", "DECISION_MODEL")
+	if model == "" {
+		model = DefaultModel
 	}
-	return &Client{
-		Endpoint:   DefaultEndpoint,
-		APIKey:     key,
-		HTTPClient: &http.Client{Timeout: 30 * time.Second},
+	apiKey := firstNonEmptyEnv("STARTLUX_API_KEY", "DECISION_API_KEY", "TYPESAFE_API_KEY")
+
+	timeout := 180 * time.Second
+	if raw := strings.TrimSpace(os.Getenv("STARTLUX_TIMEOUT")); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid STARTLUX_TIMEOUT %q: %w", raw, err)
+		}
+		timeout = d
+	}
+
+	c := &Client{
+		Endpoint:   endpoint,
+		Model:      model,
+		APIKey:     apiKey,
+		ThinkMode:  strings.TrimSpace(os.Getenv("STARTLUX_THINK_MODE")),
+		HTTPClient: &http.Client{Timeout: timeout},
 		Retry:      DefaultRetryPolicy(),
-	}, nil
+	}
+	if raw := strings.TrimSpace(os.Getenv("STARTLUX_GATE")); raw != "" {
+		v, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid STARTLUX_GATE %q: %w", raw, err)
+		}
+		c.Gate = &v
+	}
+	if raw := strings.TrimSpace(os.Getenv("STARTLUX_THINK_BUDGET")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid STARTLUX_THINK_BUDGET %q: %w", raw, err)
+		}
+		c.ThinkBudget = &v
+	}
+	if raw := strings.TrimSpace(os.Getenv("STARTLUX_MIX")); raw != "" {
+		v, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid STARTLUX_MIX %q: %w", raw, err)
+		}
+		c.Mix = &v
+	}
+	return c, nil
 }
 
 func (c *Client) SystemOne(ctx context.Context, req Request) (*Response, error) {
-	if req.Model == "" {
-		req.Model = DefaultModel
+	if req.Model == "" || (req.Model == DefaultModel && c.Model != "") {
+		if c.Model != "" {
+			req.Model = c.Model
+		} else {
+			req.Model = DefaultModel
+		}
+	}
+	if req.ThinkMode == "" && c.ThinkMode != "" {
+		req.ThinkMode = c.ThinkMode
+	}
+	if req.Gate == nil && c.Gate != nil {
+		req.Gate = c.Gate
+	}
+	if req.ThinkBudget == nil && c.ThinkBudget != nil {
+		req.ThinkBudget = c.ThinkBudget
+	}
+	if req.Mix == nil && c.Mix != nil {
+		req.Mix = c.Mix
 	}
 	if err := ValidateRequest(req); err != nil {
 		return nil, err
@@ -112,7 +198,9 @@ func (c *Client) doOnce(ctx context.Context, body []byte) (*Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	httpReq.Header.Set("Authorization", "Bearer "+c.APIKey)
+	if key := strings.TrimSpace(c.APIKey); key != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+key)
+	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
 	httpResp, err := c.HTTPClient.Do(httpReq)
