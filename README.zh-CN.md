@@ -12,6 +12,7 @@
 [![MCP](https://img.shields.io/badge/MCP-Stdio%20Server-6E56CF)](skills/mailboxboy/references/mcp-tools.md)
 [![Agent Skill](https://img.shields.io/badge/Agent-Skill%20Ready-10B981)](skills/mailboxboy/SKILL.md)
 [![Local-First](https://img.shields.io/badge/Privacy-100%25%20Local-F59E0B)](#安全与隐私)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 </div>
 
@@ -191,4 +192,4 @@ Mailbox-Boy-With-Jev/
 
 ## 📄 许可协议
 
-个人开源/私有项目，请参见仓库权限说明。
+本项目采用 [MIT 开源协议](LICENSE)。
