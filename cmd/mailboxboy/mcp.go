@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -121,7 +122,12 @@ func collectStatus(ctx context.Context, explicitMode string, checkBackend bool) 
 	if err != nil {
 		return StatusReport{}, err
 	}
-	endpoint := typesafe.NormalizeEndpoint(config.EnvOr("STARTLUX_ENDPOINT", config.EnvOr("TYPESAFE_ENDPOINT", typesafe.DefaultEndpoint)))
+	rawEndpoint := config.EnvOr("STARTLUX_ENDPOINT", config.EnvOr("TYPESAFE_ENDPOINT", typesafe.DefaultEndpoint))
+	endpoint := "(invalid endpoint)"
+	if u, err := url.Parse(typesafe.NormalizeEndpoint(rawEndpoint)); err == nil && u.Host != "" && u.Opaque == "" {
+		u.User = nil
+		endpoint = u.String()
+	}
 	model := strings.TrimSpace(os.Getenv("STARTLUX_MODEL"))
 	if model == "" {
 		model = typesafe.DefaultModel
@@ -276,6 +282,7 @@ func serveMCP(ctx context.Context, defaultMode string, in io.Reader, out io.Writ
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 64*1024), 10*1024*1024)
 	enc := json.NewEncoder(out)
+	var preflight syncPreflight
 
 	writeResp := func(resp jsonRPCResponse) error {
 		return enc.Encode(resp)
@@ -369,7 +376,7 @@ func serveMCP(ctx context.Context, defaultMode string, in io.Reader, out io.Writ
 				}
 				continue
 			}
-			res, toolErr := dispatchMCPTool(ctx, defaultMode, call.Name, call.Arguments)
+			res, toolErr := dispatchMCPTool(ctx, defaultMode, call.Name, call.Arguments, &preflight)
 			if !isNotification {
 				var payload map[string]any
 				if toolErr != nil {
@@ -457,7 +464,7 @@ func mcpTools() []mcpToolDef {
 					"max":         map[string]any{"type": "integer", "description": "Max messages to inspect (default 20; ignored if since is set and max omitted)."},
 					"since":       map[string]any{"type": "string", "description": "Backfill date range such as '7d', '30d', or 'YYYY-MM-DD'."},
 					"full":        map[string]any{"type": "boolean", "description": "Ignore incremental cursor and scan latest INBOX messages."},
-					"apply":       map[string]any{"type": "boolean", "description": "Write labels/folders to the remote mailbox (default false = dry-run)."},
+					"apply":       map[string]any{"type": "boolean", "description": "Write labels/folders after a successful dry-run for the same scope in this session (default false = dry-run)."},
 					"concurrency": map[string]any{"type": "integer", "description": "Parallel classification workers (default from config)."},
 					"pack_mode":   map[string]any{"type": "string", "enum": []string{"compact", "full"}, "description": "Question pack mode (compact=5Q choice, full=13Q noul)."},
 				},
@@ -470,7 +477,7 @@ func mcpTools() []mcpToolDef {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"id":       map[string]any{"type": "string", "description": "Mailbox message ID (e.g. imap:1:43210 or Gmail ID)."},
+					"id":       map[string]any{"type": "string", "description": "Mailbox message ID from mailbox_sync or Gmail ID."},
 					"eml_path": map[string]any{"type": "string", "description": "Path to a local .eml file (mutually exclusive with id)."},
 					"apply":    map[string]any{"type": "boolean", "description": "Write resulting labels to the mailbox (only valid with id; default false)."},
 					"mode":     map[string]any{"type": "string", "enum": []string{"auto", "imap", "standalone"}},
@@ -498,7 +505,7 @@ func mcpTools() []mcpToolDef {
 				"properties": map[string]any{
 					"id":         map[string]any{"type": "string", "description": "Message ID from mailbox_review_list."},
 					"resolution": map[string]any{"type": "string", "enum": []string{"accept", "spam"}},
-					"apply":      map[string]any{"type": "boolean", "description": "Apply label/folder change to the remote mailbox (default false = local DB only)."},
+					"apply":      map[string]any{"type": "boolean", "description": "Apply remote label changes, then update the local review record (default false = preview only)."},
 					"mode":       map[string]any{"type": "string", "enum": []string{"auto", "imap", "standalone"}},
 				},
 			},
@@ -507,7 +514,7 @@ func mcpTools() []mcpToolDef {
 	}
 }
 
-func dispatchMCPTool(ctx context.Context, defaultMode, name string, rawArgs json.RawMessage) (any, error) {
+func dispatchMCPTool(ctx context.Context, defaultMode, name string, rawArgs json.RawMessage, preflight *syncPreflight) (any, error) {
 	if len(rawArgs) == 0 {
 		rawArgs = []byte("{}")
 	}
@@ -742,12 +749,18 @@ func dispatchMCPTool(ctx context.Context, defaultMode, name string, rawArgs json
 		if conc <= 0 {
 			conc = config.Concurrency()
 		}
+		if args.Apply && preflight.scope == nil {
+			return nil, errSyncPreflightRequired
+		}
+		if !args.Apply {
+			*preflight = syncPreflight{}
+		}
 		mb, err := openBackend(ctx, resolveMode(args.Mode))
 		if err != nil {
 			return nil, err
 		}
 		defer mb.Close()
-		return runSync(ctx, mb, maxVal, since, conc, args.Apply, args.Full, false, true)
+		return runSync(ctx, mb, maxVal, since, conc, args.Apply, args.Full, false, true, preflight)
 
 	case "mailbox_classify":
 		var args struct {
@@ -883,44 +896,9 @@ func dispatchMCPTool(ctx context.Context, defaultMode, name string, rawArgs json
 			return nil, err
 		}
 		defer db.Close()
-		rec, ok, err := db.Get(args.ID)
+		rec, err := resolveReview(ctx, db, resolveMode(args.Mode), args.ID, args.Resolution, args.Apply)
 		if err != nil {
 			return nil, err
-		}
-		if !ok {
-			return nil, fmt.Errorf("message %s is not in the local store", args.ID)
-		}
-		doc, err := app.LoadTaxonomy()
-		if err != nil {
-			return nil, err
-		}
-		removeLabels := []string{config.ReviewLabel}
-		rec.NeedsReview = false
-		rec.Labels = withoutLabel(rec.Labels, config.ReviewLabel)
-		if args.Resolution == "spam" {
-			rec.DumpToSpam = true
-		}
-		if err := db.Upsert(rec); err != nil {
-			return nil, err
-		}
-		if args.Apply {
-			mb, err := openBackend(ctx, resolveMode(args.Mode))
-			if err != nil {
-				return nil, err
-			}
-			defer mb.Close()
-			dec := policy.Decision{
-				DumpToSpam:  rec.DumpToSpam,
-				RemoveInbox: rec.DumpToSpam,
-				NeedsReview: rec.NeedsReview,
-				Labels:      rec.Labels,
-			}
-			if rec.DumpToSpam {
-				dec.Labels = append(dec.Labels, config.SecurityLabel)
-			}
-			if err := applyDecisionWithClient(ctx, mb, doc, rec.MessageID, dec, removeLabels); err != nil {
-				return nil, err
-			}
 		}
 		return map[string]any{
 			"id":           rec.MessageID,

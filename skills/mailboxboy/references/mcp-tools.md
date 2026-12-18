@@ -77,6 +77,7 @@ Example (enable safe tag-only backfill mode):
 
 ### 4. `mailbox_sync` (Dry-Run by Default)
 Runs incremental, `--full`, or `--since` classification. Resumes automatically by skipping messages already classified under the current `effective_pack_version`.
+Before each `apply: true` call, complete a successful dry run with the same sync scope in the same MCP session. A dry run previews the cursor and labels without saving classifications or advancing the stored cursor.
 
 ```json
 {
@@ -93,7 +94,7 @@ Classifies a single remote `id` or local `eml_path` and returns parsed `auth` si
 
 ```json
 {
-  "id": "imap:1:43210",
+  "id": "<id from mailbox_sync>",
   "apply": false
 }
 ```
@@ -108,11 +109,12 @@ Lists messages currently tagged for review (`待复核`) from SQLite with `spam_
 ```
 
 ### 7. `mailbox_review_resolve` (Mutating)
-Marks a reviewed message as `accept` (keep in INBOX and strip `待复核`) or `spam` (move to Spam folder when `apply: true`).
+Resolves a reviewed message as `accept` (keep in INBOX and strip `待复核`) or `spam` (move to Spam). A call without `apply: true` only previews the outcome. The local review entry is cleared only after the remote operation succeeds.
+Use the ID from `mailbox_review_list`; legacy IMAP IDs without a mailbox scope cannot be applied.
 
 ```json
 {
-  "id": "imap:1:43210",
+  "id": "<id from mailbox_review_list>",
   "resolution": "accept",
   "apply": true
 }

@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"mailboxboy/internal/app"
 	"mailboxboy/internal/config"
+	"mailboxboy/internal/imapx"
 	"mailboxboy/internal/policy"
 	"mailboxboy/internal/store"
 )
@@ -57,52 +59,18 @@ func cmdReview(ctx context.Context, explicitMode string, args []string) error {
 		return nil
 	}
 
-	rec, ok, err := db.Get(id)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return fmt.Errorf("message %s is not in the local store", id)
-	}
-	doc, err := app.LoadTaxonomy()
-	if err != nil {
-		return err
-	}
-	var removeLabels []string
+	var resolution string
 	switch {
 	case accept:
-		rec.NeedsReview = false
-		rec.Labels = withoutLabel(rec.Labels, config.ReviewLabel)
-		removeLabels = append(removeLabels, config.ReviewLabel)
+		resolution = "accept"
 	case spam:
-		rec.NeedsReview = false
-		rec.DumpToSpam = true
-		rec.Labels = withoutLabel(rec.Labels, config.ReviewLabel)
-		removeLabels = append(removeLabels, config.ReviewLabel)
+		resolution = "spam"
 	default:
 		return fmt.Errorf("usage: mailboxboy review --id ID --accept|--spam [--apply]")
 	}
-	if err := db.Upsert(rec); err != nil {
+	rec, err := resolveReview(ctx, db, explicitMode, id, resolution, apply)
+	if err != nil {
 		return err
-	}
-	if apply {
-		mb, err := openBackend(ctx, explicitMode)
-		if err != nil {
-			return err
-		}
-		defer mb.Close()
-		dec := policy.Decision{
-			DumpToSpam:  rec.DumpToSpam,
-			RemoveInbox: rec.DumpToSpam,
-			NeedsReview: rec.NeedsReview,
-			Labels:      rec.Labels,
-		}
-		if rec.DumpToSpam {
-			dec.Labels = append(dec.Labels, config.SecurityLabel)
-		}
-		if err := applyDecisionWithClient(ctx, mb, doc, rec.MessageID, dec, removeLabels); err != nil {
-			return err
-		}
 	}
 	if asJSON {
 		return writeJSONStdout(map[string]any{
@@ -113,8 +81,64 @@ func cmdReview(ctx context.Context, explicitMode string, args []string) error {
 			"applied":      apply,
 		})
 	}
-	fmt.Printf("updated local record %s review=%v spam=%v\n", rec.MessageID, rec.NeedsReview, rec.DumpToSpam)
+	fmt.Printf("review resolution for %s review=%v spam=%v applied=%v\n", rec.MessageID, rec.NeedsReview, rec.DumpToSpam, apply)
 	return nil
+}
+
+func resolveReview(ctx context.Context, db *store.DB, mode, id, resolution string, apply bool) (store.Record, error) {
+	rec, ok, err := db.Get(id)
+	if err != nil {
+		return store.Record{}, err
+	}
+	if !ok {
+		return store.Record{}, fmt.Errorf("message %s is not in the local store", id)
+	}
+	rec.NeedsReview = false
+	rec.Labels = withoutLabel(rec.Labels, config.ReviewLabel)
+	if resolution == "spam" {
+		rec.DumpToSpam = true
+	}
+	if !apply {
+		return rec, nil
+	}
+
+	doc, err := app.LoadTaxonomy()
+	if err != nil {
+		return store.Record{}, err
+	}
+	mb, err := openBackend(ctx, mode)
+	if err != nil {
+		return store.Record{}, err
+	}
+	defer mb.Close()
+	if imapClient, ok := mb.(*imapx.Client); ok {
+		if err := imapClient.ValidateMessageID(rec.MessageID); err != nil {
+			return store.Record{}, err
+		}
+	} else {
+		if strings.HasPrefix(rec.MessageID, "imap:") || rec.ThreadID == "" {
+			return store.Record{}, fmt.Errorf("review record does not belong to the configured Gmail mailbox")
+		}
+		msg, err := mb.Fetch(ctx, rec.MessageID)
+		if err != nil {
+			return store.Record{}, err
+		}
+		if msg.ID != rec.MessageID || msg.ThreadID != rec.ThreadID {
+			return store.Record{}, fmt.Errorf("review record does not belong to the configured Gmail mailbox")
+		}
+	}
+	dec := policy.Decision{
+		DumpToSpam:  rec.DumpToSpam,
+		RemoveInbox: rec.DumpToSpam,
+		Labels:      rec.Labels,
+	}
+	if rec.DumpToSpam {
+		dec.Labels = append(dec.Labels, config.SecurityLabel)
+	}
+	if err := applyDecisionWithClient(ctx, mb, doc, rec.MessageID, dec, []string{config.ReviewLabel}); err != nil {
+		return store.Record{}, err
+	}
+	return rec, db.Upsert(rec)
 }
 
 func withoutLabel(in []string, target string) []string {

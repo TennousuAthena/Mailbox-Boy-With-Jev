@@ -3,10 +3,13 @@ package imapx
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,7 +31,8 @@ const capGmailExt imap.Cap = "X-GM-EXT-1"
 // with automatic support for Gmail IMAP labels (X-GM-EXT-1), RFC 6154
 // SPECIAL-USE (\Junk) discovery, RFC 2971 ID (for 163/126 NetEase), and IDLE.
 type Client struct {
-	cfg config.IMAPConfig
+	cfg          config.IMAPConfig
+	messageScope string
 
 	mu          sync.Mutex
 	conn        *imapclient.Client
@@ -52,7 +56,7 @@ var (
 // New creates an IMAP client from cfg and verifies connectivity + login.
 func New(ctx context.Context, cfg config.IMAPConfig) (*Client, error) {
 	cfg.Host = config.NormalizeIMAPAddr(cfg.Host, cfg.TLSMode)
-	if cfg.Inbox == "" {
+	if cfg.Inbox == "" || strings.EqualFold(cfg.Inbox, "INBOX") {
 		cfg.Inbox = "INBOX"
 	}
 	if cfg.TLSMode == "" {
@@ -64,7 +68,8 @@ func New(ctx context.Context, cfg config.IMAPConfig) (*Client, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	c := &Client{cfg: cfg, delimiter: '/'}
+	scope := sha256.Sum256([]byte(strings.Join([]string{strings.ToLower(cfg.Host), cfg.User, cfg.Inbox}, "\x00")))
+	c := &Client{cfg: cfg, messageScope: hex.EncodeToString(scope[:]), delimiter: '/'}
 	if err := c.connect(ctx); err != nil {
 		return nil, err
 	}
@@ -488,8 +493,8 @@ func ParseCursor(raw string) (uidValidity, lastUID uint32, err error) {
 	return uint32(v), uint32(u), nil
 }
 
-func FormatMessageID(uidValidity uint32, uid imap.UID) string {
-	return fmt.Sprintf("imap:%d:%d", uidValidity, uint32(uid))
+func (c *Client) formatMessageID(uidValidity uint32, uid imap.UID) string {
+	return fmt.Sprintf("imap:%s:%d:%d", c.messageScope, uidValidity, uint32(uid))
 }
 
 func ParseMessageID(raw string) (uidValidity uint32, hasValidity bool, uid imap.UID, err error) {
@@ -499,6 +504,12 @@ func ParseMessageID(raw string) (uidValidity uint32, hasValidity bool, uid imap.
 		a, b, ok := strings.Cut(rest, ":")
 		if !ok {
 			return 0, false, 0, fmt.Errorf("invalid imap message id %q", raw)
+		}
+		if validity, n, scoped := strings.Cut(b, ":"); scoped {
+			if scope, err := hex.DecodeString(a); err != nil || len(scope) != sha256.Size {
+				return 0, false, 0, fmt.Errorf("invalid IMAP message scope in %q", raw)
+			}
+			a, b = validity, n
 		}
 		v, err := strconv.ParseUint(a, 10, 32)
 		if err != nil {
@@ -512,9 +523,27 @@ func ParseMessageID(raw string) (uidValidity uint32, hasValidity bool, uid imap.
 	}
 	u, err := strconv.ParseUint(raw, 10, 32)
 	if err != nil || u == 0 {
-		return 0, false, 0, fmt.Errorf("invalid imap message id %q (expected imap:<uidvalidity>:<uid> or numeric uid)", raw)
+		return 0, false, 0, fmt.Errorf("invalid imap message id %q (expected a scoped IMAP message ID or numeric UID)", raw)
 	}
 	return 0, false, imap.UID(u), nil
+}
+
+func (c *Client) ValidateMessageID(id string) error {
+	if !strings.HasPrefix(id, "imap:"+c.messageScope+":") {
+		return fmt.Errorf("IMAP message ID is unscoped or belongs to a different mailbox; sync the current mailbox to get its message ID")
+	}
+	_, _, _, err := ParseMessageID(id)
+	return err
+}
+
+func (c *Client) parseMessageID(id string) (uint32, bool, imap.UID, error) {
+	id = strings.TrimSpace(id)
+	if strings.HasPrefix(id, "imap:") {
+		if err := c.ValidateMessageID(id); err != nil {
+			return 0, false, 0, err
+		}
+	}
+	return ParseMessageID(id)
 }
 
 func (c *Client) highestUIDLocked(sel *imap.SelectData) (uint32, error) {
@@ -606,7 +635,7 @@ func (c *Client) ListRecentIDs(ctx context.Context, max int64) ([]string, string
 		sort.Slice(uids, func(i, j int) bool { return uids[i] > uids[j] })
 		ids = make([]string, 0, len(uids))
 		for _, u := range uids {
-			ids = append(ids, FormatMessageID(sel.UIDValidity, u))
+			ids = append(ids, c.formatMessageID(sel.UIDValidity, u))
 		}
 		cursor = FormatCursor(sel.UIDValidity, maxUID)
 		return nil
@@ -645,7 +674,7 @@ func (c *Client) ListIDsSince(ctx context.Context, since time.Time, max int64) (
 		}
 		ids = make([]string, 0, len(uids))
 		for _, u := range uids {
-			ids = append(ids, FormatMessageID(sel.UIDValidity, u))
+			ids = append(ids, c.formatMessageID(sel.UIDValidity, u))
 		}
 		return nil
 	})
@@ -704,7 +733,7 @@ func (c *Client) AddedIDs(ctx context.Context, cursor string) ([]string, string,
 		sort.Slice(added, func(i, j int) bool { return added[i] < added[j] })
 		ids = make([]string, 0, len(added))
 		for _, u := range added {
-			ids = append(ids, FormatMessageID(sel.UIDValidity, u))
+			ids = append(ids, c.formatMessageID(sel.UIDValidity, u))
 		}
 		nextCursor = FormatCursor(sel.UIDValidity, maxUID)
 		return nil
@@ -713,7 +742,7 @@ func (c *Client) AddedIDs(ctx context.Context, cursor string) ([]string, string,
 }
 
 func (c *Client) Fetch(ctx context.Context, id string) (mailbox.Message, error) {
-	wantValidity, hasValidity, uid, err := ParseMessageID(id)
+	wantValidity, hasValidity, uid, err := c.parseMessageID(id)
 	if err != nil {
 		return mailbox.Message{}, err
 	}
@@ -770,7 +799,7 @@ func (c *Client) Fetch(ctx context.Context, id string) (mailbox.Message, error) 
 			}
 		}
 		out = mailbox.Message{
-			ID:       FormatMessageID(sel.UIDValidity, uid),
+			ID:       c.formatMessageID(sel.UIDValidity, uid),
 			ThreadID: threadID,
 			Cursor:   FormatCursor(sel.UIDValidity, uint32(uid)),
 			Labels:   flags,
@@ -798,7 +827,7 @@ func (c *Client) FetchBatch(ctx context.Context, ids []string) (map[string]mailb
 	byUID := make(map[imap.UID]string, len(ids))
 	var uidSet imap.UIDSet
 	for _, id := range ids {
-		v, hasV, u, err := ParseMessageID(id)
+		v, hasV, u, err := c.parseMessageID(id)
 		if err != nil {
 			return nil, err
 		}
@@ -858,7 +887,7 @@ func (c *Client) FetchBatch(ctx context.Context, ids []string) (map[string]mailb
 					threadID = m.Envelope.MessageID
 				}
 			}
-			canonicalID := FormatMessageID(sel.UIDValidity, m.UID)
+			canonicalID := c.formatMessageID(sel.UIDValidity, m.UID)
 			msg := mailbox.Message{
 				ID:       canonicalID,
 				ThreadID: threadID,
@@ -985,6 +1014,9 @@ func (c *Client) ensureSpamMailboxLocked() (string, error) {
 }
 
 func (c *Client) expungeUIDsLocked(uidSet imap.UIDSet) error {
+	if !c.caps.Has(imap.CapUIDPlus) && !c.caps.Has(imap.CapIMAP4rev2) {
+		return fmt.Errorf("IMAP label removal unsupported: targeted expunge requires UIDPLUS or IMAP4rev2")
+	}
 	if err := c.conn.Store(uidSet, &imap.StoreFlags{
 		Op:     imap.StoreFlagsAdd,
 		Silent: true,
@@ -992,73 +1024,97 @@ func (c *Client) expungeUIDsLocked(uidSet imap.UIDSet) error {
 	}, nil).Close(); err != nil {
 		return err
 	}
-	if c.caps.Has(imap.CapUIDPlus) || c.caps.Has(imap.CapIMAP4rev2) {
-		return c.conn.UIDExpunge(uidSet).Close()
-	}
-	return c.conn.Expunge().Close()
+	return c.conn.UIDExpunge(uidSet).Close()
 }
 
-func (c *Client) fetchMessageIDHeaderLocked(uid imap.UID) (string, error) {
-	msgs, err := c.conn.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{Envelope: true}).Collect()
-	if err != nil {
-		return "", err
+func (c *Client) moveUIDsLocked(uidSet imap.UIDSet, target string) error {
+	if c.caps.Has(imap.CapMove) {
+		_, err := c.conn.Move(uidSet, target).Wait()
+		return err
 	}
-	if len(msgs) == 0 || msgs[0].Envelope == nil {
-		return "", nil
+	if !c.caps.Has(imap.CapUIDPlus) && !c.caps.Has(imap.CapIMAP4rev2) {
+		return fmt.Errorf("IMAP move unsupported: server requires MOVE or targeted expunge")
 	}
-	return strings.TrimSpace(msgs[0].Envelope.MessageID), nil
+	if _, err := c.conn.Copy(uidSet, target).Wait(); err != nil {
+		return err
+	}
+	return c.expungeUIDsLocked(uidSet)
 }
 
-func (c *Client) folderHasMessageIDLocked(folder, msgID string) (bool, error) {
-	msgID = strings.TrimSpace(msgID)
-	if msgID == "" {
-		return false, nil
-	}
-	if _, err := c.selectLocked(folder, true); err != nil {
-		return false, err
-	}
-	uids, err := c.searchMessageIDLocked(msgID)
-	if err != nil {
-		return false, err
-	}
-	return len(uids) > 0, nil
+type messageIdentity struct {
+	headerID string
+	digest   [sha256.Size]byte
+	deleted  bool
 }
 
-func (c *Client) searchMessageIDLocked(msgID string) ([]imap.UID, error) {
-	msgID = strings.TrimSpace(msgID)
-	if msgID == "" {
-		return nil, nil
+func (c *Client) identitiesLocked(set imap.NumSet) (map[imap.UID]messageIdentity, error) {
+	section := &imap.FetchItemBodySection{Peek: true}
+	cmd := c.conn.Fetch(set, &imap.FetchOptions{UID: true, Envelope: true, Flags: true, BodySection: []*imap.FetchItemBodySection{section}})
+	defer cmd.Close()
+	identities := make(map[imap.UID]messageIdentity)
+	for data := cmd.Next(); data != nil; data = cmd.Next() {
+		m, err := data.Collect()
+		if err != nil {
+			return nil, err
+		}
+		raw := m.FindBodySection(section)
+		if raw == nil || m.UID == 0 {
+			return nil, fmt.Errorf("IMAP cannot verify message identity: missing UID or body")
+		}
+		id := messageIdentity{digest: sha256.Sum256(raw), deleted: slices.Contains(m.Flags, imap.FlagDeleted)}
+		if m.Envelope != nil {
+			id.headerID = strings.TrimSpace(m.Envelope.MessageID)
+		}
+		identities[m.UID] = id
 	}
-	data, err := c.conn.UIDSearch(&imap.SearchCriteria{
-		Header: []imap.SearchCriteriaHeaderField{{Key: "Message-ID", Value: msgID}},
-	}, nil).Wait()
+	return identities, cmd.Close()
+}
+
+func (c *Client) matchingUIDsLocked(folder string, identity messageIdentity, readOnly bool) ([]imap.UID, error) {
+	if _, err := c.selectLocked(folder, readOnly); err != nil {
+		return nil, err
+	}
+	criteria := &imap.SearchCriteria{}
+	if identity.headerID != "" {
+		criteria.Header = []imap.SearchCriteriaHeaderField{{Key: "Message-ID", Value: identity.headerID}}
+	}
+	data, err := c.conn.UIDSearch(criteria, nil).Wait()
 	if err != nil {
 		return nil, err
 	}
-	return data.AllUIDs(), nil
+	candidates := data.AllUIDs()
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	identities, err := c.identitiesLocked(imap.UIDSetNum(candidates...))
+	if err != nil {
+		return nil, err
+	}
+	var matching []imap.UID
+	for uid, other := range identities {
+		if other.digest == identity.digest && (!readOnly || !other.deleted) {
+			matching = append(matching, uid)
+		}
+	}
+	return matching, nil
 }
 
-func (c *Client) removeFromFolderByMsgIDLocked(folder, msgID string) (int, error) {
+func (c *Client) removeFromFolderLocked(folder string, identity messageIdentity) error {
+	if strings.EqualFold(folder, c.cfg.Inbox) {
+		return fmt.Errorf("cannot strip the source INBOX as a label")
+	}
 	if !c.mailboxExistsLocked(folder) {
-		return 0, nil
+		return nil
 	}
-	if _, err := c.selectLocked(folder, false); err != nil {
-		return 0, err
-	}
-	uids, err := c.searchMessageIDLocked(msgID)
+	uids, err := c.matchingUIDsLocked(folder, identity, false)
 	if err != nil || len(uids) == 0 {
-		return 0, err
+		return err
 	}
-	var set imap.UIDSet
-	set.AddNum(uids...)
-	if err := c.expungeUIDsLocked(set); err != nil {
-		return 0, err
-	}
-	return len(uids), nil
+	return c.expungeUIDsLocked(imap.UIDSetNum(uids...))
 }
 
 func (c *Client) Apply(ctx context.Context, id string, req mailbox.ApplyRequest) error {
-	wantValidity, hasValidity, uid, err := ParseMessageID(id)
+	wantValidity, hasValidity, uid, err := c.parseMessageID(id)
 	if err != nil {
 		return err
 	}
@@ -1093,22 +1149,33 @@ func (c *Client) Apply(ctx context.Context, id string, req mailbox.ApplyRequest)
 			return fmt.Errorf("%w: message %s UIDVALIDITY mismatch (current %d)", mailbox.ErrCursorExpired, id, sel.UIDValidity)
 		}
 
-		var msgID string
-		needMsgID := len(removeNames) > 0 || (!c.isGmail && c.effectiveStrategyLocked() != "move" && len(addNames) > 0)
-		if needMsgID {
-			msgID, _ = c.fetchMessageIDHeaderLocked(uid)
+		preserveInbox := !req.RemoveInbox && (slices.Contains(addNames, config.ReviewLabel) || slices.Contains(removeNames, config.ReviewLabel))
+		moveToLabel := !req.DumpToSpam && c.effectiveStrategyLocked() == "move" && !preserveInbox
+		uidSet := imap.UIDSetNum(uid)
+		var identity messageIdentity
+		if len(removeNames) > 0 || (!c.isGmail && !moveToLabel && len(addNames) > 0) {
+			identities, err := c.identitiesLocked(uidSet)
+			if err != nil {
+				return err
+			}
+			var ok bool
+			identity, ok = identities[uid]
+			if !ok {
+				return fmt.Errorf("IMAP source message %s is not in %s", id, c.cfg.Inbox)
+			}
+			if len(removeNames) > 0 && identity.deleted {
+				return fmt.Errorf("cannot remove labels: IMAP source message %s is marked deleted", id)
+			}
 		}
 
-		uidSet := imap.UIDSetNum(uid)
-
 		// Remove user labels from their corresponding folders first (before INBOX UID moves).
-		if len(removeNames) > 0 && msgID != "" {
+		if len(removeNames) > 0 {
 			for _, label := range removeNames {
 				folder := c.formatLabelMailboxLocked(label)
 				if folder == "" {
 					continue
 				}
-				if _, err := c.removeFromFolderByMsgIDLocked(folder, msgID); err != nil {
+				if err := c.removeFromFolderLocked(folder, identity); err != nil {
 					return fmt.Errorf("imap remove label %q: %w", label, err)
 				}
 			}
@@ -1125,7 +1192,7 @@ func (c *Client) Apply(ctx context.Context, id string, req mailbox.ApplyRequest)
 				if target == "" {
 					continue
 				}
-				if err := c.copyIdempotentLocked(uid, uidSet, target, msgID); err != nil {
+				if err := c.copyIdempotentLocked(uidSet, target, identity); err != nil {
 					return fmt.Errorf("imap copy to %q: %w", target, err)
 				}
 			}
@@ -1134,7 +1201,7 @@ func (c *Client) Apply(ctx context.Context, id string, req mailbox.ApplyRequest)
 				return err
 			}
 			if req.RemoveInbox {
-				if _, err := c.conn.Move(uidSet, spamBox).Wait(); err != nil {
+				if err := c.moveUIDsLocked(uidSet, spamBox); err != nil {
 					return fmt.Errorf("imap move to spam %q: %w", spamBox, err)
 				}
 			} else {
@@ -1145,27 +1212,31 @@ func (c *Client) Apply(ctx context.Context, id string, req mailbox.ApplyRequest)
 			return nil
 		}
 
-		strategy := c.effectiveStrategyLocked()
-		if strategy == "move" && len(addNames) > 0 {
+		if moveToLabel && len(addNames) > 0 {
 			target := c.formatLabelMailboxLocked(addNames[0])
-			if target != "" {
-				if _, err := c.conn.Move(uidSet, target).Wait(); err != nil {
+			if target != "" && !strings.EqualFold(target, c.cfg.Inbox) {
+				if err := c.moveUIDsLocked(uidSet, target); err != nil {
 					return fmt.Errorf("imap move to %q: %w", target, err)
 				}
 			}
 			return nil
 		}
 
+		copied := false
 		for _, label := range addNames {
 			target := c.formatLabelMailboxLocked(label)
-			if target == "" {
+			if target == "" || strings.EqualFold(target, c.cfg.Inbox) {
 				continue
 			}
-			if err := c.copyIdempotentLocked(uid, uidSet, target, msgID); err != nil {
+			if err := c.copyIdempotentLocked(uidSet, target, identity); err != nil {
 				return fmt.Errorf("imap copy to %q: %w", target, err)
 			}
+			copied = true
 		}
 		if req.RemoveInbox {
+			if !copied {
+				return fmt.Errorf("cannot remove source INBOX message without a destination")
+			}
 			if err := c.expungeUIDsLocked(uidSet); err != nil {
 				return fmt.Errorf("imap remove from inbox: %w", err)
 			}
@@ -1221,7 +1292,7 @@ func (c *Client) ApplyBatch(ctx context.Context, items []mailbox.BatchApplyItem)
 			targetOrder := []string{}
 			byTargetIDs := map[string][]string{}
 			for _, it := range fastItems {
-				v, hasV, uid, err := ParseMessageID(it.ID)
+				v, hasV, uid, err := c.parseMessageID(it.ID)
 				if err != nil {
 					failed[it.ID] = err
 					continue
@@ -1271,17 +1342,17 @@ func (c *Client) ApplyBatch(ctx context.Context, items []mailbox.BatchApplyItem)
 	return failed, nil
 }
 
-func (c *Client) copyIdempotentLocked(_ imap.UID, uidSet imap.UIDSet, target, msgID string) error {
-	// Gmail maps COPY to an existing label cleanly without duplicating; on standard
-	// folder-based IMAP servers, check Message-ID first to avoid duplicate copies on re-sync.
-	if !c.isGmail && msgID != "" {
-		exists, err := c.folderHasMessageIDLocked(target, msgID)
-		if err == nil && exists {
-			_, _ = c.selectLocked(c.cfg.Inbox, false)
-			return nil
+func (c *Client) copyIdempotentLocked(uidSet imap.UIDSet, target string, identity messageIdentity) error {
+	if !c.isGmail {
+		matching, err := c.matchingUIDsLocked(target, identity, true)
+		if err != nil {
+			return err
 		}
 		if _, err := c.selectLocked(c.cfg.Inbox, false); err != nil {
 			return err
+		}
+		if len(matching) > 0 {
+			return nil
 		}
 	}
 	_, err := c.conn.Copy(uidSet, target).Wait()
@@ -1310,95 +1381,81 @@ func (c *Client) StripLabelWhere(ctx context.Context, removeName, amongName stri
 			return nil
 		}
 
-		// Simple case: strip every message from removeBox.
-		if removeBox == amongBox {
-			sel, err := c.selectLocked(removeBox, false)
-			if err != nil {
-				return err
-			}
-			if sel.NumMessages == 0 {
-				removed = 0
-				return nil
-			}
-			data, err := c.conn.UIDSearch(&imap.SearchCriteria{}, nil).Wait()
-			if err != nil {
-				return err
-			}
-			uids := data.AllUIDs()
-			if len(uids) == 0 {
-				removed = 0
-				return nil
-			}
-			var set imap.UIDSet
-			set.AddNum(uids...)
-			if err := c.expungeUIDsLocked(set); err != nil {
-				return err
-			}
-			removed = len(uids)
-			return nil
+		if strings.EqualFold(removeBox, c.cfg.Inbox) {
+			return fmt.Errorf("cannot strip the source INBOX as a label")
 		}
 
-		// Filtered case: remove from removeBox only messages whose Message-ID is also in amongBox.
-		selAmong, err := c.selectLocked(amongBox, true)
-		if err != nil {
-			return err
+		var all imap.UIDSet
+		all.AddRange(1, 0)
+		readFolder := func(folder string) (map[imap.UID]messageIdentity, error) {
+			if _, err := c.selectLocked(folder, true); err != nil {
+				return nil, err
+			}
+			return c.identitiesLocked(all)
 		}
-		if selAmong.NumMessages == 0 {
-			removed = 0
-			return nil
-		}
-		var allAmong imap.SeqSet
-		allAmong.AddRange(1, selAmong.NumMessages)
-		amongMsgs, err := c.conn.Fetch(allAmong, &imap.FetchOptions{Envelope: true}).Collect()
-		if err != nil {
-			return err
-		}
-		targetMsgIDs := map[string]struct{}{}
-		for _, m := range amongMsgs {
-			if m.Envelope != nil {
-				if mid := strings.TrimSpace(m.Envelope.MessageID); mid != "" {
-					targetMsgIDs[mid] = struct{}{}
+		readDigests := func(folder string) (map[[sha256.Size]byte]bool, error) {
+			ids, err := readFolder(folder)
+			if err != nil {
+				return nil, err
+			}
+			digests := make(map[[sha256.Size]byte]bool, len(ids))
+			for _, id := range ids {
+				if !id.deleted || !strings.EqualFold(folder, c.cfg.Inbox) {
+					digests[id.digest] = true
 				}
 			}
+			return digests, nil
 		}
-		if len(targetMsgIDs) == 0 {
-			removed = 0
-			return nil
+		var among, inbox map[[sha256.Size]byte]bool
+		var err error
+		if amongBox != removeBox {
+			among, err = readDigests(amongBox)
+			if err != nil || len(among) == 0 {
+				return err
+			}
 		}
-
-		selRemove, err := c.selectLocked(removeBox, false)
+		if !c.isGmail {
+			inbox, err = readDigests(c.cfg.Inbox)
+			if err != nil {
+				return err
+			}
+		}
+		if _, err := c.selectLocked(removeBox, false); err != nil {
+			return err
+		}
+		ids, err := c.identitiesLocked(all)
 		if err != nil {
 			return err
 		}
-		if selRemove.NumMessages == 0 {
-			removed = 0
-			return nil
-		}
-		var allRemove imap.SeqSet
-		allRemove.AddRange(1, selRemove.NumMessages)
-		removeMsgs, err := c.conn.Fetch(allRemove, &imap.FetchOptions{UID: true, Envelope: true}).Collect()
-		if err != nil {
-			return err
-		}
-		var toDelete []imap.UID
-		for _, m := range removeMsgs {
-			if m.Envelope == nil || m.UID == 0 {
+		var copies, originals []imap.UID
+		for uid, id := range ids {
+			if among != nil && !among[id.digest] {
 				continue
 			}
-			if _, ok := targetMsgIDs[strings.TrimSpace(m.Envelope.MessageID)]; ok {
-				toDelete = append(toDelete, m.UID)
+			if c.isGmail || inbox[id.digest] {
+				copies = append(copies, uid)
+			} else {
+				if id.deleted {
+					return fmt.Errorf("cannot restore label %q message to INBOX: source is marked deleted", removeName)
+				}
+				originals = append(originals, uid)
 			}
 		}
-		if len(toDelete) == 0 {
-			removed = 0
-			return nil
+		if len(originals) > 0 && c.effectiveStrategyLocked() != "move" {
+			return fmt.Errorf("cannot strip label %q: some messages have no verified copy in INBOX", removeName)
 		}
-		var set imap.UIDSet
-		set.AddNum(toDelete...)
-		if err := c.expungeUIDsLocked(set); err != nil {
-			return err
+		if len(copies) > 0 {
+			if err := c.expungeUIDsLocked(imap.UIDSetNum(copies...)); err != nil {
+				return err
+			}
+			removed += len(copies)
 		}
-		removed = len(toDelete)
+		if len(originals) > 0 {
+			if err := c.moveUIDsLocked(imap.UIDSetNum(originals...), c.cfg.Inbox); err != nil {
+				return err
+			}
+			removed += len(originals)
+		}
 		return nil
 	})
 	return removed, err

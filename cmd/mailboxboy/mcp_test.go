@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +17,10 @@ import (
 	"github.com/emersion/go-imap/v2/imapserver"
 	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
 
+	"mailboxboy/internal/app"
+	"mailboxboy/internal/config"
+	"mailboxboy/internal/mailbox"
+	"mailboxboy/internal/store"
 	"mailboxboy/internal/typesafe"
 )
 
@@ -39,10 +45,19 @@ func TestMCPServerEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	mem.AddUser(u)
+	other := imapmemserver.NewUser("other-agent@example.com", "super-secret-imap-pass")
+	if err := other.Create("INBOX", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Append("INBOX", literalBytes{bytes.NewReader([]byte(rawMsg))}, &imap.AppendOptions{Time: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	mem.AddUser(other)
 
+	var failStore atomic.Bool
 	srv := imapserver.New(&imapserver.Options{
 		NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
-			return mem.NewSession(), nil, nil
+			return &testReviewSession{SessionMove: mem.NewSession().(imapserver.SessionMove), failStore: &failStore}, nil, nil
 		},
 		Caps: imap.CapSet{
 			imap.CapIMAP4rev1:  {},
@@ -113,6 +128,7 @@ func TestMCPServerEndToEnd(t *testing.T) {
 	t.Setenv("IMAP_USER", "agent-user@example.com")
 	t.Setenv("IMAP_PASS", "super-secret-imap-pass")
 	t.Setenv("IMAP_TLS", "insecure")
+	t.Setenv("IMAP_LABEL_MODE", "move")
 	t.Setenv("STARTLUX_ENDPOINT", decSrv.URL)
 	t.Setenv("STARTLUX_API_KEY", "super-secret-api-key")
 	t.Setenv("STARTLUX_MODEL", "startlux-test")
@@ -125,6 +141,9 @@ func TestMCPServerEndToEnd(t *testing.T) {
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mailbox_labels_manage","arguments":{"action":"init"}}}`,
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"mailbox_labels_manage","arguments":{"action":"safety","kind":"spam","dump_to_gmail_spam":false}}}`,
 		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"mailbox_status","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"mailbox_sync","arguments":{"max":5,"apply":true}}}`,
+		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"mailbox_sync","arguments":{"max":5,"apply":false}}}`,
+		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"mailbox_sync","arguments":{"max":5,"full":true,"apply":true}}}`,
 		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"mailbox_sync","arguments":{"max":5,"apply":true}}}`,
 		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"mailbox_review_list","arguments":{"limit":10}}}`,
 	}
@@ -140,8 +159,8 @@ func TestMCPServerEndToEnd(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 7 {
-		t.Fatalf("expected 7 JSON-RPC responses (notification omitted), got %d:\n%s", len(lines), out.String())
+	if len(lines) != 10 {
+		t.Fatalf("expected 10 JSON-RPC responses (notification omitted), got %d:\n%s", len(lines), out.String())
 	}
 
 	// Decode tools/list response (#2).
@@ -167,8 +186,34 @@ func TestMCPServerEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected status: %+v", st)
 	}
 
+	for _, line := range []string{lines[5], lines[7]} {
+		var env struct {
+			Result struct {
+				IsError bool `json:"isError"`
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal([]byte(line), &env); err != nil {
+			t.Fatal(err)
+		}
+		if !env.Result.IsError || len(env.Result.Content) != 1 ||
+			!strings.Contains(env.Result.Content[0].Text, "apply=false") {
+			t.Fatalf("expected dry-run preflight rejection: %s", line)
+		}
+	}
+
+	var preview SyncSummary
+	if err := json.Unmarshal([]byte(extractMCPToolText(t, lines[6])), &preview); err != nil {
+		t.Fatal(err)
+	}
+	if preview.Apply || preview.Applied != 0 || preview.Processed != 1 || preview.Failed != 0 {
+		t.Fatalf("unexpected dry-run summary: %+v", preview)
+	}
+
 	// Decode mailbox_sync response (#6).
-	syncText := extractMCPToolText(t, lines[5])
+	syncText := extractMCPToolText(t, lines[8])
 	var ss SyncSummary
 	if err := json.Unmarshal([]byte(syncText), &ss); err != nil {
 		t.Fatalf("sync json: %v\n%s", err, syncText)
@@ -178,7 +223,7 @@ func TestMCPServerEndToEnd(t *testing.T) {
 	}
 
 	// Decode mailbox_review_list response (#7) and resolve via a second call.
-	revText := extractMCPToolText(t, lines[6])
+	revText := extractMCPToolText(t, lines[9])
 	var rev struct {
 		Count int          `json:"count"`
 		Items []ReviewItem `json:"items"`
@@ -192,6 +237,63 @@ func TestMCPServerEndToEnd(t *testing.T) {
 
 	var out2 bytes.Buffer
 	resolveReq := `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"mailbox_review_resolve","arguments":{"id":"` + rev.Items[0].ID + `","resolution":"accept","apply":true}}}` + "\n"
+	db, err := store.Open(config.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	assertReview := func(want bool) {
+		t.Helper()
+		rec, ok, err := db.Get(rev.Items[0].ID)
+		if err != nil || !ok || rec.NeedsReview != want {
+			t.Fatalf("review record: found=%v needs_review=%v err=%v; want needs_review=%v", ok, rec.NeedsReview, err, want)
+		}
+	}
+	assertCount := func(name string, want uint32) {
+		t.Helper()
+		status, err := u.Status(name, &imap.StatusOptions{NumMessages: true})
+		if err != nil || status.NumMessages == nil || *status.NumMessages != want {
+			t.Fatalf("status for %q = %+v, %v; want %d messages", name, status, err, want)
+		}
+	}
+	assertResolveError := func(want string) {
+		t.Helper()
+		var out bytes.Buffer
+		if err := serveMCP(context.Background(), "", strings.NewReader(resolveReq), &out); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), `"isError":true`) || !strings.Contains(out.String(), want) {
+			t.Fatalf("expected resolution error %q: %s", want, out.String())
+		}
+		assertReview(true)
+	}
+
+	assertCount("INBOX", 1)
+	assertCount(config.ReviewLabel, 1)
+	t.Setenv("IMAP_USER", "other-agent@example.com")
+	assertResolveError("different mailbox")
+	t.Setenv("IMAP_USER", "agent-user@example.com")
+
+	failStore.Store(true)
+	assertResolveError("review write rejected")
+	if err := cmdReview(context.Background(), "imap", []string{"--id", rev.Items[0].ID, "--accept", "--apply"}); err == nil ||
+		!strings.Contains(err.Error(), "review write rejected") {
+		t.Fatalf("CLI review should report a remote write error: %v", err)
+	}
+	assertReview(true)
+	assertCount(config.ReviewLabel, 1)
+	failStore.Store(false)
+
+	var outPreview bytes.Buffer
+	previewReq := strings.Replace(resolveReq, `"apply":true`, `"apply":false`, 1)
+	if err := serveMCP(context.Background(), "", strings.NewReader(previewReq), &outPreview); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(extractMCPToolText(t, outPreview.String()), `"applied": false`) {
+		t.Fatalf("unexpected review preview: %s", outPreview.String())
+	}
+	assertReview(true)
+
 	if err := serveMCP(context.Background(), "", strings.NewReader(resolveReq), &out2); err != nil {
 		t.Fatalf("serveMCP resolve: %v", err)
 	}
@@ -199,6 +301,105 @@ func TestMCPServerEndToEnd(t *testing.T) {
 	if !strings.Contains(resText, `"needs_review": false`) || !strings.Contains(resText, `"applied": true`) {
 		t.Fatalf("unexpected resolve output: %s", resText)
 	}
+	assertReview(false)
+	assertCount("INBOX", 1)
+	assertCount(config.ReviewLabel, 0)
+}
+
+type testReviewSession struct {
+	imapserver.SessionMove
+	failStore *atomic.Bool
+}
+
+func (s *testReviewSession) Store(w *imapserver.FetchWriter, set imap.NumSet, flags *imap.StoreFlags, opts *imap.StoreOptions) error {
+	if s.failStore.Load() {
+		return &imap.Error{Type: imap.StatusResponseTypeNo, Text: "review write rejected"}
+	}
+	return s.SessionMove.Store(w, set, flags, opts)
+}
+
+func TestStatusRedactsDecisionEndpointCredentials(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("MAILBOXBOY_CONFIG_DIR", tmp)
+	t.Setenv("MAILBOXBOY_DATA_DIR", tmp)
+	t.Setenv("TYPESAFE_ENDPOINT", "")
+
+	const request = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mailbox_status","arguments":{"check_backend":false}}}`
+	for _, tc := range []struct{ name, endpoint, want string }{
+		{"credentials", "http://user:secret@127.0.0.1:8000/v1/systemone", "http://127.0.0.1:8000/v1/systemone"},
+		{"malformed URL", "http://user:secret@127.0.0.1:bad/v1/systemone", "(invalid endpoint)"},
+		{"empty uses default", "", typesafe.DefaultEndpoint},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("STARTLUX_ENDPOINT", tc.endpoint)
+			var out bytes.Buffer
+			if err := serveMCP(context.Background(), "imap", strings.NewReader(request), &out); err != nil {
+				t.Fatal(err)
+			}
+			var status StatusReport
+			if err := json.Unmarshal([]byte(extractMCPToolText(t, out.String())), &status); err != nil {
+				t.Fatal(err)
+			}
+			if status.DecisionEndpoint != tc.want || strings.Contains(out.String(), "user:secret") {
+				t.Fatal("unexpected decision endpoint in status output")
+			}
+		})
+	}
+}
+
+func TestMCPSyncPreflightEmptyFailedAndChangedCursor(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("MAILBOXBOY_CONFIG_DIR", tmp)
+	t.Setenv("MAILBOXBOY_DATA_DIR", tmp)
+	if _, err := app.InitTaxonomy(false); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	var preflight syncPreflight
+	mb := &emptySyncMailbox{cursor: "1:0"}
+	run := func(apply bool) (SyncSummary, error) {
+		return runSync(ctx, mb, 20, time.Time{}, 1, apply, false, false, true, &preflight)
+	}
+	mb.listErr = errors.New("listing failed")
+	if _, err := run(false); !errors.Is(err, mb.listErr) {
+		t.Fatalf("failed dry run error = %v", err)
+	}
+	mb.listErr = nil
+	if _, err := run(true); !errors.Is(err, errSyncPreflightRequired) {
+		t.Fatalf("apply after failed dry run error = %v", err)
+	}
+	if rep, err := run(false); err != nil || rep.Processed != 0 || rep.Cursor != "1:0" {
+		t.Fatalf("empty dry run = %+v, %v", rep, err)
+	}
+	mb.cursor = "2:0"
+	if _, err := run(true); !errors.Is(err, errSyncPreflightRequired) {
+		t.Fatalf("apply after cursor changed error = %v", err)
+	}
+	if _, err := run(false); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := run(true); err != nil || !rep.Apply || rep.Applied != 0 {
+		t.Fatalf("empty apply = %+v, %v", rep, err)
+	}
+	if _, err := run(true); !errors.Is(err, errSyncPreflightRequired) {
+		t.Fatalf("apply without a fresh dry run error = %v", err)
+	}
+}
+
+type emptySyncMailbox struct {
+	mailbox.Client
+	cursor  string
+	listErr error
+}
+
+func (mb *emptySyncMailbox) Mode() string      { return "imap" }
+func (mb *emptySyncMailbox) CursorKey() string { return "test_cursor" }
+func (mb *emptySyncMailbox) ListRecentIDs(context.Context, int64) ([]string, string, error) {
+	return nil, mb.cursor, mb.listErr
+}
+func (mb *emptySyncMailbox) AddedIDs(context.Context, string) ([]string, string, error) {
+	return nil, mb.cursor, mb.listErr
 }
 
 func extractMCPToolText(t *testing.T, line string) string {

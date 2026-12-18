@@ -16,8 +16,12 @@ import (
 	"github.com/emersion/go-imap/v2/imapserver"
 	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
 
+	"mailboxboy/configs"
 	"mailboxboy/internal/config"
 	"mailboxboy/internal/mailbox"
+	"mailboxboy/internal/policy"
+	"mailboxboy/internal/taxonomy"
+	"mailboxboy/internal/typesafe"
 )
 
 type testIMAPEnv struct {
@@ -28,6 +32,13 @@ type testIMAPEnv struct {
 }
 
 func startTestIMAP(t *testing.T, createJunk bool) *testIMAPEnv {
+	t.Helper()
+	return startTestIMAPWithCaps(t, createJunk, imap.CapSet{
+		imap.CapIMAP4rev1: {}, imap.CapMove: {}, imap.CapIdle: {}, imap.CapUIDPlus: {}, imap.CapSpecialUse: {},
+	})
+}
+
+func startTestIMAPWithCaps(t *testing.T, createJunk bool, caps imap.CapSet, others ...*imapmemserver.User) *testIMAPEnv {
 	t.Helper()
 	mem := imapmemserver.New()
 	u := imapmemserver.NewUser("tester@example.com", "secret-pass")
@@ -40,18 +51,15 @@ func startTestIMAP(t *testing.T, createJunk bool) *testIMAPEnv {
 		}
 	}
 	mem.AddUser(u)
+	for _, other := range others {
+		mem.AddUser(other)
+	}
 
 	srv := imapserver.New(&imapserver.Options{
 		NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
 			return mem.NewSession(), nil, nil
 		},
-		Caps: imap.CapSet{
-			imap.CapIMAP4rev1:  {},
-			imap.CapMove:       {},
-			imap.CapIdle:       {},
-			imap.CapUIDPlus:    {},
-			imap.CapSpecialUse: {},
-		},
+		Caps:         caps,
 		InsecureAuth: true,
 	})
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -347,6 +355,188 @@ func TestIMAPMoveMode(t *testing.T) {
 	}
 	if n := env.countMessages(t, "MailboxBoy/金融"); n != 1 {
 		t.Fatalf("MailboxBoy/金融 count = %d, want 1", n)
+	}
+	if n, err := c.StripLabelWhere(ctx, "金融", ""); err != nil || n != 1 {
+		t.Fatalf("strip moved message = %d, %v", n, err)
+	}
+	if n := env.countMessages(t, "INBOX"); n != 1 {
+		t.Fatalf("INBOX count after strip = %d, want 1", n)
+	}
+	if n := env.countMessages(t, "MailboxBoy/金融"); n != 0 {
+		t.Fatalf("category count after strip = %d, want 0", n)
+	}
+	ids, _, err = c.ListRecentIDs(ctx, 10)
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("list restored message: %v %v", ids, err)
+	}
+	msg, err := c.Fetch(ctx, ids[0])
+	if err != nil || msg.Email.Subject != "Statement" {
+		t.Fatalf("restored message = %+v, %v", msg, err)
+	}
+}
+
+func TestIMAPStripWithoutUIDExpungeDoesNotSetDeleted(t *testing.T) {
+	env := startTestIMAPWithCaps(t, false, imap.CapSet{imap.CapIMAP4rev1: {}})
+	ctx := context.Background()
+	c, err := New(ctx, config.IMAPConfig{Host: env.addr, User: "tester@example.com", Pass: "secret-pass", TLSMode: "insecure"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	raw := sampleEML("target@example.com", "sender@example.com", "Target", "Target body")
+	env.appendRaw(t, "INBOX", raw)
+	if err := c.EnsureLabels(ctx, []string{"Review", "Match"}); err != nil {
+		t.Fatal(err)
+	}
+	targetUID := env.appendRaw(t, "Review", raw)
+	env.appendRaw(t, "Match", raw)
+	unrelatedUID := env.appendRaw(t, "Review", sampleEML("other@example.com", "sender@example.com", "Other", "Other body"))
+	if err := c.withConn(ctx, func() error {
+		if _, err := c.selectLocked("Review", false); err != nil {
+			return err
+		}
+		return c.conn.Store(imap.UIDSetNum(unrelatedUID), &imap.StoreFlags{Op: imap.StoreFlagsAdd, Flags: []imap.Flag{imap.FlagDeleted}}, nil).Close()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := c.StripLabelWhere(ctx, "Review", "Match"); n != 0 || err == nil || !strings.Contains(err.Error(), "targeted expunge") {
+		t.Fatalf("strip without UIDPLUS = %d, %v", n, err)
+	}
+	if n := env.countMessages(t, "Review"); n != 2 {
+		t.Fatalf("review folder lost a message: %d remain", n)
+	}
+	for _, flag := range env.flagsForUID(t, "Review", targetUID) {
+		if flag == imap.FlagDeleted {
+			t.Fatal("target was marked deleted")
+		}
+	}
+	foundDeleted := false
+	for _, flag := range env.flagsForUID(t, "Review", unrelatedUID) {
+		foundDeleted = foundDeleted || flag == imap.FlagDeleted
+	}
+	if !foundDeleted {
+		t.Fatal("unrelated message no longer has its original deleted flag")
+	}
+}
+
+func TestIMAPScopesMessageIDsByAccount(t *testing.T) {
+	other := imapmemserver.NewUser("other@example.com", "secret-pass")
+	if err := other.Create("INBOX", nil); err != nil {
+		t.Fatal(err)
+	}
+	env := startTestIMAPWithCaps(t, false, imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapUIDPlus: {}}, other)
+	raw := sampleEML("same@example.com", "sender@example.com", "Same subject", "Same body")
+	env.appendRaw(t, "INBOX", raw)
+	if _, err := other.Append("INBOX", bytesLiteral{bytes.NewReader([]byte(raw))}, &imap.AppendOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	var clients []*Client
+	var ids []string
+	for _, account := range []string{"tester@example.com", "other@example.com"} {
+		c, err := New(ctx, config.IMAPConfig{Host: env.addr, User: account, Pass: "secret-pass", TLSMode: "insecure"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		listed, _, err := c.ListRecentIDs(ctx, 1)
+		if err != nil || len(listed) != 1 {
+			t.Fatalf("list %s: %v, %v", account, listed, err)
+		}
+		clients = append(clients, c)
+		ids = append(ids, listed[0])
+	}
+	v0, _, uid0, err0 := ParseMessageID(ids[0])
+	v1, _, uid1, err1 := ParseMessageID(ids[1])
+	if err0 != nil || err1 != nil || v0 != v1 || uid0 != uid1 || ids[0] == ids[1] {
+		t.Fatalf("expected distinct scoped IDs for the same UIDVALIDITY and UID: %v", ids)
+	}
+	if _, err := clients[1].Fetch(ctx, ids[0]); err == nil || !strings.Contains(err.Error(), "different mailbox") {
+		t.Fatalf("foreign fetch error = %v", err)
+	}
+	if err := clients[1].Apply(ctx, ids[0], mailbox.ApplyRequest{AddLabels: []string{"Review"}}); err == nil ||
+		!strings.Contains(err.Error(), "different mailbox") {
+		t.Fatalf("foreign apply error = %v", err)
+	}
+}
+
+func TestIMAPReviewRemovalMatchesExactMessage(t *testing.T) {
+	env := startTestIMAP(t, false)
+	ctx := context.Background()
+	c, err := New(ctx, config.IMAPConfig{Host: env.addr, User: "tester@example.com", Pass: "secret-pass", TLSMode: "insecure", LabelMode: "move"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	raw := sampleEML("shared@example.com", "sender@example.com", "Same subject", "First message")
+	forged := sampleEML("shared@example.com", "sender@example.com", "Same subject", "Other message")
+	env.appendRaw(t, "INBOX", raw)
+	if err := c.EnsureLabels(ctx, []string{config.ReviewLabel}); err != nil {
+		t.Fatal(err)
+	}
+	forgedUID := env.appendRaw(t, config.ReviewLabel, forged)
+	ids, _, err := c.ListRecentIDs(ctx, 1)
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("list recent: %v, %v", ids, err)
+	}
+	if err := c.Apply(ctx, ids[0], mailbox.ApplyRequest{AddLabels: []string{config.ReviewLabel}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := env.countMessages(t, config.ReviewLabel); n != 2 {
+		t.Fatalf("review count before removal = %d, want 2", n)
+	}
+	if err := c.Apply(ctx, ids[0], mailbox.ApplyRequest{RemoveLabels: []string{config.ReviewLabel}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := env.countMessages(t, config.ReviewLabel); n != 1 {
+		t.Fatalf("review count after removal = %d, want 1", n)
+	}
+	for _, flag := range env.flagsForUID(t, config.ReviewLabel, forgedUID) {
+		if flag == imap.FlagDeleted || flag == imap.FlagSeen {
+			t.Fatalf("unrelated message flags changed: %s", flag)
+		}
+	}
+}
+
+func TestIMAPMoveModeKeepsTagOnlyFraudInInbox(t *testing.T) {
+	env := startTestIMAP(t, true)
+	env.appendRaw(t, "INBOX", sampleEML("fraud@example.com", "sender@example.com", "Verify account", "Please verify your account."))
+	ctx := context.Background()
+	c, err := New(ctx, config.IMAPConfig{Host: env.addr, User: "tester@example.com", Pass: "secret-pass", TLSMode: "insecure", LabelMode: "move"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ids, _, err := c.ListRecentIDs(ctx, 1)
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("list recent: %v, %v", ids, err)
+	}
+	msg, err := c.Fetch(ctx, ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := taxonomy.Parse(configs.DefaultTaxonomy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Safety.Fraud.DumpToGmailSpam = false
+	fraud := 0.95
+	dec := policy.Decide(doc, msg.Email, &typesafe.Response{
+		Answers: map[string]typesafe.Answer{typesafe.QuestionSafetyFraud: {Type: "noul", Noul: &fraud}},
+	})
+	if !dec.NeedsReview || dec.DumpToSpam || dec.RemoveInbox {
+		t.Fatalf("expected tag-only fraud decision, got %+v", dec)
+	}
+	if err := c.Apply(ctx, msg.ID, mailbox.ApplyRequest{AddLabels: dec.Labels, DumpToSpam: dec.DumpToSpam, RemoveInbox: dec.RemoveInbox}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"INBOX", config.ReviewLabel, config.SecurityLabel} {
+		if n := env.countMessages(t, name); n != 1 {
+			t.Fatalf("%s count = %d, want 1", name, n)
+		}
+	}
+	if n := env.countMessages(t, "Spam"); n != 0 {
+		t.Fatalf("Spam count = %d, want 0", n)
 	}
 }
 

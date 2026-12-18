@@ -57,8 +57,7 @@ func SameOrgDomain(a, b string) bool {
 
 func extractAuthSignals(header mail.Header, fromAddr string, linkDomains []string) *typesafe.EmailAuthState {
 	fromDomain := DomainOf(fromAddr)
-	authHeaders := append([]string{}, header["Authentication-Results"]...)
-	authHeaders = append(authHeaders, header["Arc-Authentication-Results"]...)
+	raw := header.Get("Authentication-Results")
 
 	var (
 		spf             string
@@ -69,35 +68,29 @@ func extractAuthSignals(header mail.Header, fromAddr string, linkDomains []strin
 		dkimAligned     bool
 	)
 
-	for _, raw := range authHeaders {
-		if spf == "" {
-			if m := reSPFResult.FindStringSubmatch(raw); len(m) > 1 {
-				spf = strings.ToLower(m[1])
-			}
+	if m := reSPFResult.FindStringSubmatch(raw); len(m) > 1 {
+		spf = strings.ToLower(m[1])
+	}
+	if m := reDMARCResult.FindStringSubmatch(raw); len(m) > 1 {
+		dmarc = strings.ToLower(m[1])
+	}
+	for _, cm := range reDKIMChunk.FindAllStringSubmatch(raw, -1) {
+		status := strings.ToLower(cm[1])
+		if dkimOverall == "" || (dkimOverall != "pass" && status == "pass") {
+			dkimOverall = status
 		}
-		if dmarc == "" {
-			if m := reDMARCResult.FindStringSubmatch(raw); len(m) > 1 {
-				dmarc = strings.ToLower(m[1])
-			}
-		}
-		for _, cm := range reDKIMChunk.FindAllStringSubmatch(raw, -1) {
-			status := strings.ToLower(cm[1])
-			if dkimOverall == "" || (dkimOverall != "pass" && status == "pass") {
-				dkimOverall = status
-			}
-			if status == "pass" {
-				for _, dm := range reHeaderDom.FindAllStringSubmatch(cm[2], -1) {
-					dom := strings.ToLower(strings.Trim(dm[1], "."))
-					if dom == "" {
-						continue
-					}
-					if _, exists := dkimPassSet[dom]; !exists {
-						dkimPassSet[dom] = struct{}{}
-						dkimPassDomains = append(dkimPassDomains, dom)
-					}
-					if SameOrgDomain(dom, fromDomain) {
-						dkimAligned = true
-					}
+		if status == "pass" {
+			for _, dm := range reHeaderDom.FindAllStringSubmatch(cm[2], -1) {
+				dom := strings.ToLower(strings.Trim(dm[1], "."))
+				if dom == "" {
+					continue
+				}
+				if _, exists := dkimPassSet[dom]; !exists {
+					dkimPassSet[dom] = struct{}{}
+					dkimPassDomains = append(dkimPassDomains, dom)
+				}
+				if SameOrgDomain(dom, fromDomain) {
+					dkimAligned = true
 				}
 			}
 		}

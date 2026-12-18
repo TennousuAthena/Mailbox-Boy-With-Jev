@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -132,7 +134,7 @@ func cmdSync(ctx context.Context, explicitMode string, args []string) error {
 		return err
 	}
 	defer mb.Close()
-	summary, err := runSync(ctx, mb, max, since, concurrency, apply, full, false, asJSON)
+	summary, err := runSync(ctx, mb, max, since, concurrency, apply, full, false, asJSON, nil)
 	if err != nil {
 		return err
 	}
@@ -180,7 +182,7 @@ func writeJSONStdout(v any) error {
 }
 
 func syncAndClassify(ctx context.Context, mb mailbox.Client, max int64, apply, full, fromNow, quiet bool) error {
-	summary, err := runSync(ctx, mb, max, time.Time{}, config.Concurrency(), apply, full, fromNow, quiet)
+	summary, err := runSync(ctx, mb, max, time.Time{}, config.Concurrency(), apply, full, fromNow, quiet, nil)
 	if err != nil {
 		return err
 	}
@@ -191,7 +193,25 @@ func syncAndClassify(ctx context.Context, mb mailbox.Client, max int64, apply, f
 	return nil
 }
 
-func runSync(ctx context.Context, mb mailbox.Client, max int64, since time.Time, concurrency int, apply, full, fromNow, quiet bool) (SyncSummary, error) {
+var errSyncPreflightRequired = errors.New("run mailbox_sync with apply=false for the current mailbox and sync scope before using apply=true")
+
+type syncScope struct {
+	cursorKey   string
+	account     string
+	savedCursor string
+	nextCursor  string
+	pack        string
+	max         int64
+	since       time.Time
+	full        bool
+}
+
+type syncPreflight struct {
+	scope *syncScope
+	ids   []string
+}
+
+func runSync(ctx context.Context, mb mailbox.Client, max int64, since time.Time, concurrency int, apply, full, fromNow, quiet bool, preflight *syncPreflight) (SyncSummary, error) {
 	doc, err := app.LoadTaxonomy()
 	if err != nil {
 		return SyncSummary{}, err
@@ -202,9 +222,45 @@ func runSync(ctx context.Context, mb mailbox.Client, max int64, since time.Time,
 	}
 	defer db.Close()
 
-	ids, nextCursor, err := nextMessageIDs(ctx, mb, db, max, since, full, fromNow)
+	cursorKey := mb.CursorKey()
+	var savedCursor string
+	if since.IsZero() && !full || preflight != nil {
+		savedCursor, err = db.Meta(cursorKey)
+		if err != nil {
+			return SyncSummary{}, err
+		}
+	}
+	listMax := max
+	if !since.IsZero() && max > 0 && max < math.MaxInt64 {
+		listMax++
+	}
+	ids, nextCursor, err := nextMessageIDs(ctx, mb, savedCursor, listMax, since, full, fromNow && apply)
 	if err != nil {
 		return SyncSummary{}, err
+	}
+	truncated := !since.IsZero() && max > 0 && int64(len(ids)) > max
+	if truncated {
+		ids = ids[:max]
+	}
+	pack := classify.EffectivePackVersion(doc)
+	scope := syncScope{
+		cursorKey: cursorKey, savedCursor: savedCursor, nextCursor: nextCursor,
+		pack: pack, max: max, since: since.UTC(), full: full,
+	}
+	if preflight != nil {
+		if mb.Mode() == config.ModeStandalone {
+			info, err := mb.Info(ctx)
+			if err != nil {
+				return SyncSummary{}, err
+			}
+			scope.account = info.Account
+		}
+		if apply {
+			if preflight.scope == nil || *preflight.scope != scope || !slices.Equal(preflight.ids, ids) {
+				return SyncSummary{}, errSyncPreflightRequired
+			}
+			*preflight = syncPreflight{}
+		}
 	}
 
 	var (
@@ -216,7 +272,6 @@ func runSync(ctx context.Context, mb mailbox.Client, max int64, since time.Time,
 		labelCounts = map[string]int{}
 		items       = make([]SyncItemSummary, 0, minInt(len(ids), 50))
 	)
-	pack := classify.EffectivePackVersion(doc)
 	continueOnErr := !since.IsZero() || (full && len(ids) > 1)
 
 	if len(ids) > 0 {
@@ -321,21 +376,7 @@ func runSync(ctx context.Context, mb mailbox.Client, max int64, since time.Time,
 							if workCtx.Err() != nil {
 								return
 							}
-							fetched = make(map[string]mailbox.Message, len(chunk))
-							for _, id := range chunk {
-								if workCtx.Err() != nil {
-									return
-								}
-								m, ferr := mb.Fetch(workCtx, id)
-								if ferr != nil {
-									recordErr("fetch", id, ferr)
-									if !continueOnErr {
-										return
-									}
-									continue
-								}
-								fetched[id] = m
-							}
+							fetched = nil
 						}
 						for _, id := range chunk {
 							if workCtx.Err() != nil {
@@ -457,12 +498,14 @@ func runSync(ctx context.Context, mb mailbox.Client, max int64, since time.Time,
 							fmt.Fprintf(os.Stderr, "applied labels to %s (%s)\n", it.msg.ID, mb.Mode())
 						}
 						printDecision(it.msg.ID, it.msg.Email, doc, it.resp, it.dec)
-						if serr := upsertClassification(db, doc, it.msg.ID, it.msg.ThreadID, it.msg.Cursor, it.msg.Email, it.resp, it.dec); serr != nil {
-							recordErr("store", it.msg.ID, serr)
-							if !continueOnErr {
-								return
+						if apply {
+							if serr := upsertClassification(db, doc, it.msg.ID, it.msg.ThreadID, it.msg.Cursor, it.msg.Email, it.resp, it.dec); serr != nil {
+								recordErr("store", it.msg.ID, serr)
+								if !continueOnErr {
+									return
+								}
+								continue
 							}
-							continue
 						}
 						stateMu.Lock()
 						processed++
@@ -581,12 +624,16 @@ func runSync(ctx context.Context, mb mailbox.Client, max int64, since time.Time,
 
 						stateMu.Lock()
 						printDecision(msg.ID, msg.Email, doc, resp, dec)
-						if err := upsertClassification(db, doc, msg.ID, msg.ThreadID, msg.Cursor, msg.Email, resp, dec); err != nil {
+						var storeErr error
+						if apply {
+							storeErr = upsertClassification(db, doc, msg.ID, msg.ThreadID, msg.Cursor, msg.Email, resp, dec)
+						}
+						if storeErr != nil {
 							if continueOnErr {
 								failed++
-								fmt.Fprintf(os.Stderr, "store error on %s: %v\n", msg.ID, err)
+								fmt.Fprintf(os.Stderr, "store error on %s: %v\n", msg.ID, storeErr)
 							} else if firstErr == nil {
-								firstErr = err
+								firstErr = storeErr
 								cancel()
 							}
 						} else {
@@ -629,13 +676,21 @@ func runSync(ctx context.Context, mb mailbox.Client, max int64, since time.Time,
 			}
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return SyncSummary{}, err
+	}
 	if firstErr != nil {
 		return SyncSummary{}, firstErr
 	}
-	if nextCursor != "" {
-		if err := db.SetMeta(mb.CursorKey(), nextCursor); err != nil {
+	complete := failed == 0 && processed+skipped == len(ids)
+	if apply && !truncated && complete && nextCursor != "" {
+		if err := db.SetMeta(cursorKey, nextCursor); err != nil {
 			return SyncSummary{}, err
 		}
+	}
+	if !apply && preflight != nil && complete {
+		preflight.scope = &scope
+		preflight.ids = ids
 	}
 	return SyncSummary{
 		Mode:        mb.Mode(),
@@ -666,16 +721,12 @@ func maxFloat(a, b float64) float64 {
 	return b
 }
 
-func nextMessageIDs(ctx context.Context, mb mailbox.Client, db *store.DB, max int64, since time.Time, full, fromNow bool) ([]string, string, error) {
+func nextMessageIDs(ctx context.Context, mb mailbox.Client, saved string, max int64, since time.Time, full, fromNow bool) ([]string, string, error) {
 	if !since.IsZero() {
 		return mb.ListIDsSince(ctx, since, max)
 	}
 	if full {
 		return mb.ListRecentIDs(ctx, max)
-	}
-	saved, err := db.Meta(mb.CursorKey())
-	if err != nil {
-		return nil, "", err
 	}
 	if saved == "" {
 		if fromNow {

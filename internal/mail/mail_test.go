@@ -120,6 +120,40 @@ func TestDomainOf(t *testing.T) {
 	}
 }
 
+func TestAuthSignalsTrustOnlyTopmostAuthenticationResults(t *testing.T) {
+	const forged = "spf=pass; dkim=pass header.d=example.com; dmarc=pass"
+	for _, tc := range []struct {
+		name    string
+		headers string
+		failed  bool
+	}{
+		{"lower header cannot override failures", "Authentication-Results: mx.example.com; spf=fail; dkim=fail; dmarc=fail\r\n" +
+			"Authentication-Results: other.example; " + forged + "\r\n", true},
+		{"lower header cannot fill missing results", "Authentication-Results: mx.example.com; none\r\n" +
+			"Authentication-Results: other.example; " + forged + "\r\n", false},
+		{"unverified ARC is ignored", "ARC-Authentication-Results: i=1; other.example; " + forged + "\r\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := "From: sender@example.com\r\n" + tc.headers + "\r\nHello\r\n"
+			got, err := mail.ParseEMLWithOptions([]byte(raw), mail.ParseOptions{IncludeAuth: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.failed {
+				if got.Auth != nil {
+					t.Fatalf("unexpected auth: %+v", got.Auth)
+				}
+				return
+			}
+			auth := got.Auth
+			if auth == nil || auth.DKIM != "fail" || auth.SPF != "fail" || auth.DMARC != "fail" ||
+				auth.DKIMFromAligned || len(auth.DKIMPassDomains) != 0 {
+				t.Fatalf("unexpected auth: %+v", auth)
+			}
+		})
+	}
+}
+
 func TestBodyModesAndAuthSignals(t *testing.T) {
 	eml := "From: Rewards Club <communications@rewards-example.com.hk>\r\n" +
 		"To: user@forward-example.org\r\n" +
