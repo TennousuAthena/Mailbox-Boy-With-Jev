@@ -1,130 +1,96 @@
 # Design
 
-MailboxBoy is a personal Gmail classifier. Jev judges categories from a frozen JSON state; Go owns safety, thresholds, and Gmail writes.
+MailboxBoy is an **agent-first personal mail classifier** written in Go. Any **Decision / System One** (`/v1/decisions` or `/v1/systemone`) compatible endpoint evaluates calibrated safety and category probabilities from a schema-validated JSON state; deterministic Go policy owns thresholds, owner vetoes, review routing, and mailbox writes.
 
 ## Goals
 
 - Classify mixed Chinese/English mail into **life categories**, not only spam
-- Keep the taxonomy in YAML the owner can edit without code
-- Send **one** TypeSafe System One request per message (Noul + Score together)
-- Apply a **Go if-else safety gate** before life labels
-- Stay local-first: SQLite + XDG config, optional Docker daemon
-- Never commit Gmail tokens or TypeSafe keys
+- Work with **any standard email provider** via zero-OAuth **IMAP** (Gmail, QQ, 163/126, iCloud, Fastmail, Proton Bridge, self-hosted) as well as **standalone Gmail API OAuth**
+- Keep the taxonomy in YAML so humans or AI agents can tune labels without touching code
+- Extract email authentication & delivery signals (`SPF`/`DKIM`/`DMARC`, alignment, ESP, forwarding, link domains) and clean HTML DOM text to eliminate phishing false positives
+- Work with **any Decision / System One API** (`/v1/decisions` or `/v1/systemone`), whether self-hosted locally (so mail never leaves your machine) or hosted remotely
+- Expose both a **built-in MCP stdio server (`mailboxboy mcp`)** and **`--json` CLI** for seamless AI agent operation
+- Never commit credentials, tokens, or personal mailbox data
 
-## Non-goals
+## Non-Goals
 
-- Sending mail
-- A hosted multi-user product
-- Replacing Gmail’s own spam model as the only signal (Gmail SPAM is skipped on ingest)
-- Direct Gmail webhooks (Gmail only pushes through Cloud Pub/Sub)
+- Sending or deleting mail
+- A hosted multi-user SaaS product
+- Direct Gmail webhooks without Cloud Pub/Sub (use IMAP `IDLE` for zero-infrastructure real-time push)
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-  inbox[Gmail INBOX] --> fetch[gmailx Fetch raw RFC822]
-  fetch --> mail[mail.ParseEML]
-  mail --> build[classify.BuildRequest]
-  yaml[taxonomy.yaml] --> pack[Question pack + pack version]
+  agent["AI Agent / MCP Client / Skill"] -->|stdio JSON-RPC or --json CLI| cli["cmd/mailboxboy (CLI + MCP + serve)"]
+  inbox["Mailbox (IMAP or Gmail API)"] -->|BODY.PEEK / FetchBatch| parse["mail.ParseEML (charset + HTML DOM + email.auth)"]
+  parse --> build["classify.BuildRequest (compact 5Q choice / full 13Q noul)"]
+  yaml["taxonomy.yaml"] --> pack["Pack version hash"]
   pack --> build
-  build --> schema[JSON Schema validate]
-  schema --> jev["POST api.typesafe.ai/v1/systemone jev-1.13.0"]
-  jev --> policy[policy.Decide]
-  policy --> store[(SQLite mailbox.db)]
-  policy --> apply[gmailx Apply labels]
+  build --> schema["JSON Schema validate"]
+  schema --> dec["Decision / System One API (/v1/decisions or /v1/systemone)"]
+  dec --> pol["policy.Decide (safety gate + veto + labels + review)"]
+  pol --> db[("SQLite mailbox.db")]
+  pol -->|ApplyBatch / UID COPY| inbox
 ```
 
-Packages:
+### Packages
 
 | Package | Role |
 | --- | --- |
-| `cmd/mailboxboy` | CLI: auth, labels, classify, sync, serve, review, eval |
-| `internal/taxonomy` | YAML document, validation, pack version hash |
-| `internal/classify` | Assemble state + questions, call Jev |
-| `internal/policy` | Safety gate, multi-label, score → single Gmail name |
-| `internal/typesafe` | HTTP client, retry, request/response types |
-| `internal/gmailx` | OAuth, history, labels, Pub/Sub push parse, `users.watch` |
-| `internal/store` | SQLite records + `history_id` cursor |
-| `internal/mail` | RFC822 parse, quote stripping, List-Unsubscribe |
-| `internal/config` | XDG paths, dotenv |
+| `cmd/mailboxboy` | CLI (`auth`, `status`, `labels`, `safety`, `classify`, `sync`, `review`, `eval`, `serve`, `mcp`) |
+| `internal/mailbox` | Provider-agnostic `Client`, `BatchFetcher`, `BatchApplier`, `PushWatcher`, `IdleWatcher` interfaces |
+| `internal/imapx` | IMAP backend: TLS/STARTTLS, RFC 2971 `ID`, `X-GM-EXT-1` multi-label, `UIDVALIDITY:UID` sync, `\Junk` auto-discovery, `FetchBatch`/`ApplyBatch`, `IDLE` |
+| `internal/gmailx` | Standalone Gmail API backend: Desktop OAuth, `history.list`, labels, Pub/Sub push, `users.watch` |
+| `internal/mail` | RFC822 MIME decoding (UTF-8, Windows-1252, GBK/GB18030, Big5), HTML DOM renderer, `email.auth` extraction |
+| `internal/taxonomy` | YAML document, validation, SHA-256 pack version hash |
+| `internal/classify` | Compact 5Q (`choice`) and full 13Q (`noul`/`score`) request builder & runner |
+| `internal/policy` | Deterministic safety gate, owner veto, multi-label & score mapping, review fallback |
+| `internal/typesafe` | Decision / System One (`/v1/decisions`, `/v1/systemone`) HTTP client, retries, JSON Schema validation |
+| `internal/store` | SQLite classification cache + per-backend sync cursors (`history_id`, `imap_cursor:...`) |
+| `internal/config` | XDG paths, mode resolution, IMAP config, tuning env vars, dotenv |
 
-## Classification pipeline
+## Classification Pipeline
 
-1. **Ingest** — Gmail `messages.get format=raw`, skip if the message already has `SPAM`.
-2. **State** — From, to, subject, date, body (capped at 12 000 chars), snippet, unsubscribe flag, owner note, taxonomy terms.
-3. **Questions** — Enabled safety rules and labels become Jev questions:
-   - `noul` (yes/no probability) for spam, fraud, and life labels
-   - `score` (ordered levels) for notice intensity
-4. **Validate** — Request must match `schemas/systemone-request.v1.json` before POST.
-5. **Policy** — Go, not Jev, decides Gmail writes.
+1. **Ingest** — Fetch raw RFC822 via `BODY.PEEK[]` (IMAP, unread preserved) or `messages.get format=raw` (Gmail API); skip messages already in Spam.
+2. **Parse & Feature Extraction** — Decode MIME charsets (`Windows-1252`, `GB2312/GBK/GB18030`, `Big5`), render HTML DOM to clean readable text (default `rendered`, configurable to `text` or `raw_html`), and extract structured `email.auth` signals (`spf`, `dkim`, `dmarc`, `dkim_pass_domains`, `dkim_from_aligned`, `return_path_domain`, `reply_to_mismatch`, `sending_service`, `forwarded_via`, `link_domains`, `has_aligned_link`).
+3. **Question Pack** —
+   - **`compact` (default, ~4× faster):** 5 questions (`safety.spam`, `safety.fraud`, `choice.category`, `label.needs_reply`, `scale.notice_level`), omitting redundant `state.taxonomy` and duplicate `snippet`.
+   - **`full`:** 13 independent `noul`/`score` questions referencing `state.taxonomy`.
+4. **Validate** — Every outgoing request is validated against `schemas/systemone-request.v1.json`.
+5. **Policy Gate** — Deterministic Go rules decide final labels, spam routing, and review flags.
 
-Default model: **`jev-1.13.0`**. Endpoint: `https://api.typesafe.ai/v1/systemone`.
+## Safety Gate
 
-Instructions sent to Jev are English wrappers around the user’s Chinese/English descriptions (`taxonomy.<id>.description`). Jev does not see Gmail label names; those exist only in YAML `gmail:` fields.
+Evaluated **before** life categories:
 
-## Safety gate
+1. High-confidence spam or fraud (`noul ≥ threshold`):
+   - If `dump_to_gmail_spam: true` (and not vetoed by `known_senders`/`campus_domains`), move to Spam (`\Junk`), remove `INBOX`, and tag `安全` for fraud.
+   - If `dump_to_gmail_spam: false`, keep in `INBOX`, tag `待复核` (plus `安全` for fraud), and still allow life labels so nothing is lost.
+2. Known sender or campus domain **vetoes** auto-spam → `待复核`.
+3. Gray zone (`gray_min ≤ noul < threshold`) → `待复核`, then continue evaluating life labels.
+4. No life label fired (and `choice.category` did not confidently select `other`) → `待复核`.
 
-Evaluated **before** life labels:
+Safety rules and spam-dump flags can be toggled via CLI (`mailboxboy safety spam|fraud [dump] on|off`) or MCP (`mailbox_labels_manage`).
 
-1. If spam or fraud noul ≥ threshold **and** `dump_to_gmail_spam`, dump to Gmail `SPAM`, remove `INBOX`, stop life labels. Fraud also applies `安全`.
-2. Known sender or campus domain **vetoes** auto-dump → `待复核`.
-3. Gray zone (`gray_min` ≤ noul < threshold) → `待复核`, then continue with life labels.
-4. If no life label crosses its threshold (and score level 0 has no Gmail name) → `待复核`.
+## 3-Stage IMAP Batch Pipeline
 
-Spam/fraud can be toggled with `mailboxboy safety spam|fraud on|off` without deleting their definitions.
+When syncing multiple messages in IMAP mode, `sync` runs a 3-stage streaming pipeline:
 
-## Life labels
+1. **Batch Fetcher** — Prefetches 16 messages per `UID FETCH <set> BODY.PEEK[]` round-trip (reusing selected mailbox state).
+2. **Parallel Classifiers** — `MAILBOXBOY_CONCURRENCY` (default `8`) workers stream requests continuously to the decision endpoint with zero chunk-barrier stalls.
+3. **Batch Applier & Persister** — Groups label writes into one `UID COPY <uidSet> <label>` per label on Gmail IMAP and checkpoints immediately to SQLite for clean resumability.
 
-Noul labels apply independently when `noul ≥ threshold` (default 0.65; `待回复` is 0.7).
+## Pack Version & Resumability
 
-Score `notice_level` maps to **one** Gmail name (not a stack):
+`Document.PackVersion()` hashes `safety + labels + owner` (first 8 bytes of SHA-256 hex). `EffectivePackVersion()` appends `:compact` in compact mode. SQLite skips any message already stored under the same effective pack version, so large backfills (`--since 60d`) resume instantly after interruption and taxonomy edits cleanly reclassify affected mail.
 
-| Level | Gmail |
-| --- | --- |
-| 0 例行 | none |
-| 1 重要 | `通知/重要` |
-| 2 紧急 | `通知/紧急` only |
+## MCP Server (`mailboxboy mcp`)
 
-Low score confidence forces level 0. Empty `gmail` on a score level means “classify only, do not write Gmail”.
+MailboxBoy embeds a zero-dependency JSON-RPC 2.0 MCP server over stdio (`stdin`/`stdout`, logs on `stderr`) exposing 7 tools (`mailbox_status`, `mailbox_labels_list`, `mailbox_labels_manage`, `mailbox_sync`, `mailbox_classify`, `mailbox_review_list`, `mailbox_review_resolve`). See [docs/agent.md](agent.md) and [skills/mailboxboy/references/mcp-tools.md](../skills/mailboxboy/references/mcp-tools.md).
 
-Built-in noul IDs: `campus`, `finance`, `work`, `personal`, `shopping`, `travel`, `logistics`, `verification`, `newsletter`, `needs_reply`.
+## Privacy & Secret Hygiene
 
-## Pack version
-
-`Document.PackVersion()` is SHA-256 of safety + labels + owner (first 8 bytes hex). SQLite skips a message when the stored pack matches, so taxonomy edits retrigger classification.
-
-## Gmail sync
-
-- Cursor: SQLite `meta.history_id`.
-- Incremental: `users.history.list` `messageAdded` since the cursor.
-- `--full`: latest INBOX ids (Gmail page size max 500).
-- `serve` with no cursor: **from now** (profile history id), no backfill.
-- Expired history: fall back to a recent INBOX list of `--max` messages.
-
-OAuth is a Desktop client (`installed`) with scope `gmail.modify`. Redirect is `http://localhost:<port>/` because Google’s Desktop JSON lists `http://localhost`, not `127.0.0.1`. Access tokens are persisted on refresh so a Docker process can run for days.
-
-## Serve daemon
-
-`mailboxboy serve` (Compose `CMD`):
-
-- HTTP `:8080` — `GET /healthz`, `GET /status`, `POST /hooks/sync`, `POST /hooks/gmail`
-- Poll Gmail history every `MAILBOXBOY_POLL` (default 5s)
-- Optional `GMAIL_PUBSUB_TOPIC` → `users.watch` (renewed daily). Gmail publishes to Pub/Sub; a **push subscription** must POST to `/hooks/gmail`
-- Webhook returns 204 immediately and kicks the same sync loop (no overlapping classify in the loop goroutine)
-- `--apply` is **on** by default; `--no-apply` is dry-run
-
-## Storage and paths
-
-| Path | Default |
-| --- | --- |
-| Config | `$MAILBOXBOY_CONFIG_DIR` or `~/.config/mailboxboy` |
-| Data | `$MAILBOXBOY_DATA_DIR` or `~/.local/share/mailboxboy` |
-| Taxonomy | `taxonomy.yaml` |
-| OAuth | `credentials.json`, `token.json` |
-| DB | `mailbox.db` |
-
-`.env` is loaded from the working directory (walk up) and the config dir. A lone `apikey_…` line is accepted as `TYPESAFE_API_KEY`.
-
-## Privacy
-
-Every classified message’s From/Subject/body snippet and body text (truncated) are sent to TypeSafe. Do not enable this on mail you are not allowed to share with that API. Secrets must stay on the host (`config/`, `.env`); they are gitignored and excluded from the Docker build context.
+- Pointing `DECISION_ENDPOINT` at a self-hosted local Decision / System One endpoint keeps email contents completely on your host.
+- Secrets (`.env`, `credentials.json`, `token.json`) and local state (`mailbox.db`) are gitignored and excluded from Docker images.
+- `status --json` and `mailbox_status` never emit passwords or API keys.

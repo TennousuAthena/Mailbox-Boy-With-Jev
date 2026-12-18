@@ -9,11 +9,20 @@ import (
 )
 
 func cmdSafety(args []string) error {
-	if len(args) != 2 {
-		return fmt.Errorf("usage: mailboxboy safety spam|fraud on|off")
+	if len(args) != 2 && len(args) != 3 {
+		return fmt.Errorf("usage: mailboxboy safety spam|fraud [dump] on|off")
 	}
 	kind := strings.ToLower(args[0])
-	on, err := parseOnOff(args[1])
+	isDump := false
+	valArg := args[1]
+	if len(args) == 3 {
+		if strings.ToLower(args[1]) != "dump" {
+			return fmt.Errorf("usage: mailboxboy safety spam|fraud [dump] on|off")
+		}
+		isDump = true
+		valArg = args[2]
+	}
+	on, err := parseOnOff(valArg)
 	if err != nil {
 		return err
 	}
@@ -21,8 +30,14 @@ func cmdSafety(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := doc.SetSafetyEnabled(kind, on); err != nil {
-		return err
+	if isDump {
+		if err := doc.SetSafetyDump(kind, on); err != nil {
+			return err
+		}
+	} else {
+		if err := doc.SetSafetyEnabled(kind, on); err != nil {
+			return err
+		}
 	}
 	if err := app.SaveTaxonomy(doc); err != nil {
 		return err
@@ -30,6 +45,10 @@ func cmdSafety(args []string) error {
 	state := "off"
 	if on {
 		state = "on"
+	}
+	if isDump {
+		fmt.Printf("%s dump %s (taxonomy %s)\n", kind, state, config.TaxonomyPath())
+		return nil
 	}
 	fmt.Printf("%s %s (taxonomy %s)\n", kind, state, config.TaxonomyPath())
 	return nil

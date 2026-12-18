@@ -3,23 +3,50 @@
 ## Prerequisites
 
 - Go 1.24+
-- A [TypeSafe](https://typesafe.ai) API key
-- A Google Cloud project with **Gmail API** enabled
-- An OAuth **Desktop** client JSON (`installed`), redirect URI `http://localhost`
+- Any **Decision / System One** compatible server (`/v1/decisions` or `/v1/systemone`, local or remote)
+- Choose a mailbox mode:
+  - **IMAP mode (`--mode imap`)**: IMAP server + username + App Password / 授权码 (no Google Cloud project required)
+  - **Standalone mode (`--mode standalone`)**: A Google Cloud project with **Gmail API** enabled and an OAuth **Desktop** client JSON (`installed`)
 
 ## One-time setup
 
 ```bash
-cd MailboxBoy
+cd Mailbox-Boy-With-Jev
 cp .env.example .env
-# Put TYPESAFE_API_KEY=... in .env
 
 go run ./cmd/mailboxboy labels init
 ```
 
 This writes `~/.config/mailboxboy/taxonomy.yaml` from `configs/default-taxonomy.yaml`.
 
-Download the Desktop client JSON from Google Cloud Console and save it as:
+### IMAP mode setup
+
+Add your IMAP credentials to `.env`:
+
+```bash
+MAILBOXBOY_MODE=imap
+IMAP_HOST=imap.gmail.com:993   # or imap.qq.com:993, imap.163.com:993, imap.mail.me.com:993, imap.fastmail.com:993
+IMAP_USER=you@example.com
+IMAP_PASS=xxxx-xxxx-xxxx-xxxx  # Gmail App Password or provider 授权码
+# IMAP_LABEL_MODE=auto         # auto (Gmail multi-label / copy) | copy | move
+# IMAP_LABEL_PREFIX=           # optional folder prefix, e.g. MailboxBoy/
+```
+
+Verify connectivity, capabilities, and detected spam folder:
+
+```bash
+go run ./cmd/mailboxboy auth
+```
+
+Create the taxonomy labels/folders:
+
+```bash
+go run ./cmd/mailboxboy labels ensure
+```
+
+### Standalone (Google OAuth) setup
+
+Download a Desktop OAuth client JSON from Google Cloud Console (tip: [Personal Mode shortcut](https://console.cloud.google.com/auth/overview/personal?apis=ws&clientType=desktop) avoids the 7-day testing token expiry) and save it as:
 
 ```text
 ~/.config/mailboxboy/credentials.json
@@ -28,18 +55,18 @@ Download the Desktop client JSON from Google Cloud Console and save it as:
 Authorize (browser opens; keep the CLI running until it prints `saved token`):
 
 ```bash
-go run ./cmd/mailboxboy auth
+go run ./cmd/mailboxboy --mode standalone auth
 ```
 
 Create the Gmail labels named in the taxonomy (`校园`, `金融`, `通知/重要`, …):
 
 ```bash
-go run ./cmd/mailboxboy labels ensure
+go run ./cmd/mailboxboy --mode standalone labels ensure
 ```
 
 ## First classification
 
-Dry-run (Jev is called; Gmail is **not** modified):
+Dry-run (decision endpoint is called; mailbox is **not** modified):
 
 ```bash
 go run ./cmd/mailboxboy sync --max 20
@@ -51,10 +78,12 @@ Write labels:
 go run ./cmd/mailboxboy sync --max 20 --apply
 ```
 
-Re-scan the latest INBOX page (ignores the history cursor):
+Re-scan the latest INBOX page (ignores the history cursor), or backfill a date range:
 
 ```bash
 go run ./cmd/mailboxboy sync --max 100 --apply --full
+go run ./cmd/mailboxboy sync --since 7d --apply
+go run ./cmd/mailboxboy sync --since 2026-10-18 --concurrency 8 --apply
 ```
 
 Daemon (poll + HTTP). Default **applies** labels:
@@ -132,19 +161,50 @@ Changing descriptions changes the **pack version**; already-classified messages 
 | `review` | List `待复核`; `--id … --accept|--spam [--apply]` |
 | `eval` | Golden `.eml` report |
 
-`--dump-request` on `classify` prints the JSON posted to Jev (no network if you only dump).
+`--dump-request` on `classify` prints the JSON posted to the Decision / System One endpoint (no network if you only dump).
 
 ## Environment
 
 | Variable | Meaning |
 | --- | --- |
-| `TYPESAFE_API_KEY` | Required for Jev |
-| `MAILBOXBOY_CONFIG_DIR` | Taxonomy + Gmail JSON |
+| `DECISION_ENDPOINT` | Decision / System One endpoint URL (`/v1/systemone` or `/v1/decisions`; default `http://127.0.0.1:8000/v1/systemone`). Legacy `STARTLUX_ENDPOINT` / `TYPESAFE_ENDPOINT` aliases also work. |
+| `DECISION_API_KEY` | Optional Bearer token (required if your endpoint enforces auth). Pair with `DECISION_ENDPOINT` (or pair legacy `STARTLUX_*` / `TYPESAFE_*` variables for the same server; see pairing rules below). |
+| `DECISION_MODEL` | Model ID to send (required on multi-model endpoints). Legacy `STARTLUX_MODEL` alias also works. |
+| `DECISION_THINK_MODE` | Optional think mode (`auto` \| `never` \| `always`). Legacy `STARTLUX_THINK_MODE` alias also works. |
+| `DECISION_GATE` | Optional confidence gate in `[0, 1]`. Legacy `STARTLUX_GATE` alias also works. |
+| `DECISION_THINK_BUDGET` | Optional max thought tokens. Legacy `STARTLUX_THINK_BUDGET` alias also works. |
+| `DECISION_MIX` | Optional readout mix in `[0, 1]`. Legacy `STARTLUX_MIX` alias also works. |
+| `DECISION_TIMEOUT` | HTTP timeout for decision calls (default `180s`). Legacy `STARTLUX_TIMEOUT` alias also works. |
+| `MAILBOXBOY_REQUIRE_DECISION_ENDPOINT` | Set `true` (used by `docker-compose.yml`) to require an explicit endpoint variable and fail fast instead of using `http://127.0.0.1:8000/v1/systemone`. |
+| `MAILBOXBOY_MODE` | `standalone` \| `imap` \| `auto` (default `auto`) |
+| `MAILBOXBOY_PACK_MODE` | `compact` (default, 5Q `choice` ~4× faster) \| `full` (13Q per-label `noul`) |
+| `MAILBOXBOY_CONCURRENCY` | Parallel classification workers in `sync` (default `8`) |
+| `MAILBOXBOY_BODY_MODE` | `rendered` (default, HTML DOM text) \| `text` (plain-first) \| `raw_html` |
+| `MAILBOXBOY_BODY_MAX_CHARS` | Max body characters sent to the model (default `3000`, max `12000`) |
+| `MAILBOXBOY_INCLUDE_AUTH` | `true` (default) \| `false` — include SPF/DKIM/DMARC/ESP/forwarding/link-domain signals |
+| `MAILBOXBOY_CONFIG_DIR` | Taxonomy + standalone OAuth JSON |
 | `MAILBOXBOY_DATA_DIR` | SQLite |
 | `MAILBOXBOY_LISTEN` | `serve` bind (default `:8080`) |
-| `MAILBOXBOY_POLL` | History poll (default `5s`; `0` = hooks only) |
+| `MAILBOXBOY_POLL` | Sync poll interval (default `5s`; `0` = hooks/IDLE only) |
 | `MAILBOXBOY_WEBHOOK_TOKEN` | Bearer / `?token=` / `X-MailboxBoy-Token` |
-| `GMAIL_PUBSUB_TOPIC` | `projects/…/topics/…` for `users.watch` |
+| `GMAIL_PUBSUB_TOPIC` | Standalone only: `projects/…/topics/…` for `users.watch` |
+| `IMAP_HOST` | IMAP mode: `host[:port]` (default port `993` for TLS, `143` for STARTTLS) |
+| `IMAP_USER` | IMAP mode: login username / email |
+| `IMAP_PASS` | IMAP mode: password / App Password / 授权码 |
+| `IMAP_TLS` | `tls` (default) \| `starttls` \| `insecure` |
+| `IMAP_INBOX` | Mailbox to sync (default `INBOX`) |
+| `IMAP_SPAM_MAILBOX` | Optional spam folder override (auto-detected via `\Junk`) |
+| `IMAP_LABEL_MODE` | `auto` (default) \| `copy` \| `move` |
+| `IMAP_LABEL_PREFIX` | Optional folder prefix (e.g. `Labels/` or `MailboxBoy/`) |
+| `IMAP_IDLE` | `true` (default) \| `false` — enable real-time `IDLE` watcher in `serve` |
+
+### Endpoint & API Key Pairing Rules
+
+Always prefer explicit matching pairs (`DECISION_ENDPOINT` + `DECISION_API_KEY`, or legacy `STARTLUX_ENDPOINT` + `STARTLUX_API_KEY`, or `TYPESAFE_ENDPOINT` + `TYPESAFE_API_KEY`):
+
+- **Same server:** If `DECISION_ENDPOINT` is set without `DECISION_API_KEY`, a legacy key (`STARTLUX_API_KEY` or `TYPESAFE_API_KEY`) is reused only when the configuration establishes the same `scheme://host:port` (either via a matching legacy endpoint variable, or when `DECISION_ENDPOINT` targets the default `http://127.0.0.1:8000` origin).
+- **Different server:** A legacy key bound to a different endpoint host/port/scheme is never sent to `DECISION_ENDPOINT`.
+- **Ambiguous unbound/bare key:** If a non-default `DECISION_ENDPOINT` is set without `DECISION_API_KEY` while an unbound legacy key or bare `.env` key line (`TYPESAFE_API_KEY`) is present, MailboxBoy fails fast with an actionable error asking you to set `DECISION_API_KEY` (or unset the legacy key) rather than leaking the token or silently failing with HTTP 401.
 
 ## Review queue
 

@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -33,28 +35,276 @@ func DefaultRetryPolicy() RetryPolicy {
 }
 
 type Client struct {
-	Endpoint   string
-	APIKey     string
-	HTTPClient *http.Client
-	Retry      RetryPolicy
+	Endpoint    string
+	Model       string
+	APIKey      string
+	ThinkMode   string
+	Gate        *float64
+	ThinkBudget *int
+	Mix         *float64
+	HTTPClient  *http.Client
+	Retry       RetryPolicy
+}
+
+// NormalizeEndpoint turns a bare base URL (e.g. "http://127.0.0.1:8080") into
+// "<base>/v1/systemone" while leaving explicit paths (e.g. "/v1/decisions" or
+// "/v1/systemone") untouched.
+func NormalizeEndpoint(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return DefaultEndpoint
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	if u.Path == "" || u.Path == "/" {
+		u.Path = "/v1/systemone"
+		return u.String()
+	}
+	return raw
+}
+
+func firstNonEmptyEnvWithName(keys ...string) (string, string) {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return k, v
+		}
+	}
+	return "", ""
+}
+
+func firstNonEmptyEnv(keys ...string) string {
+	_, v := firstNonEmptyEnvWithName(keys...)
+	return v
+}
+
+// ResolveRawEndpoint returns the configured decision endpoint from environment
+// variables without normalizing or falling back to DefaultEndpoint.
+func ResolveRawEndpoint() string {
+	return firstNonEmptyEnv(
+		"DECISION_ENDPOINT",
+		"STARTLUX_ENDPOINT",
+		"TYPESAFE_ENDPOINT",
+	)
+}
+
+// RequireDecisionEndpoint reports whether an explicit decision endpoint env var
+// (DECISION_ENDPOINT, STARTLUX_ENDPOINT, or TYPESAFE_ENDPOINT) is required.
+func RequireDecisionEndpoint() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("MAILBOXBOY_REQUIRE_DECISION_ENDPOINT"))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+// ResolveModel returns the configured decision model ID, falling back to DefaultModel.
+func ResolveModel() string {
+	if model := firstNonEmptyEnv("DECISION_MODEL", "STARTLUX_MODEL"); model != "" {
+		return model
+	}
+	return DefaultModel
+}
+
+func canonicalOrigin(raw string) (string, bool) {
+	u, err := url.Parse(NormalizeEndpoint(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" || u.Opaque != "" {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if port == "" {
+		switch scheme {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		}
+	}
+	return scheme + "://" + net.JoinHostPort(host, port), true
+}
+
+func sameOrigin(a, b string) bool {
+	oa, oka := canonicalOrigin(a)
+	ob, okb := canonicalOrigin(b)
+	return oka && okb && oa == ob
+}
+
+type endpointKeyPair struct {
+	epVar  string
+	epVal  string
+	keyVar string
+	keyVal string
+}
+
+// ResolveEndpointAndAPIKey resolves the active decision endpoint and Bearer
+// token safely across DECISION_*, STARTLUX_*, and TYPESAFE_* env vars:
+//   - If MAILBOXBOY_REQUIRE_DECISION_ENDPOINT=true and no explicit endpoint is
+//     configured, returns an actionable error rather than falling back to
+//     loopback or an implicit host gateway.
+//   - When an explicit endpoint is set and its matching API key is set, uses
+//     that exact pair.
+//   - Legacy/alias keys are reused only when endpoint settings establish the
+//     same scheme+host+port (including default http://127.0.0.1:8000 when the
+//     alias endpoint is unset).
+//   - Keys explicitly bound to a different origin are ignored so tokens never
+//     leak across hosts.
+//   - Unbound legacy/bare keys paired with a non-default explicit endpoint
+//     return an actionable migration error instead of leaking or silently
+//     failing with HTTP 401.
+func ResolveEndpointAndAPIKey() (string, string, error) {
+	pairs := []endpointKeyPair{
+		{
+			epVar:  "DECISION_ENDPOINT",
+			epVal:  strings.TrimSpace(os.Getenv("DECISION_ENDPOINT")),
+			keyVar: "DECISION_API_KEY",
+			keyVal: strings.TrimSpace(os.Getenv("DECISION_API_KEY")),
+		},
+		{
+			epVar:  "STARTLUX_ENDPOINT",
+			epVal:  strings.TrimSpace(os.Getenv("STARTLUX_ENDPOINT")),
+			keyVar: "STARTLUX_API_KEY",
+			keyVal: strings.TrimSpace(os.Getenv("STARTLUX_API_KEY")),
+		},
+		{
+			epVar:  "TYPESAFE_ENDPOINT",
+			epVal:  strings.TrimSpace(os.Getenv("TYPESAFE_ENDPOINT")),
+			keyVar: "TYPESAFE_API_KEY",
+			keyVal: strings.TrimSpace(os.Getenv("TYPESAFE_API_KEY")),
+		},
+	}
+
+	activeIdx := -1
+	for i, p := range pairs {
+		if p.epVal != "" {
+			activeIdx = i
+			break
+		}
+	}
+
+	if activeIdx < 0 {
+		if RequireDecisionEndpoint() {
+			return "", "", fmt.Errorf("decision endpoint not configured (MAILBOXBOY_REQUIRE_DECISION_ENDPOINT=true): set DECISION_ENDPOINT (or legacy STARTLUX_ENDPOINT / TYPESAFE_ENDPOINT) in .env, e.g. https://your-decision-host/v1/systemone or http://host.docker.internal:8000/v1/systemone for a trusted local host server")
+		}
+		return DefaultEndpoint, firstNonEmptyEnv("DECISION_API_KEY", "STARTLUX_API_KEY", "TYPESAFE_API_KEY"), nil
+	}
+
+	active := pairs[activeIdx]
+	endpoint := NormalizeEndpoint(active.epVal)
+	if active.keyVal != "" {
+		return endpoint, active.keyVal, nil
+	}
+
+	var ambiguousKeys []string
+	for i, p := range pairs {
+		if i == activeIdx || p.keyVal == "" {
+			continue
+		}
+		if p.epVal != "" {
+			if sameOrigin(endpoint, p.epVal) {
+				return endpoint, p.keyVal, nil
+			}
+			// Explicitly bound to a different server: never send cross-host.
+			continue
+		}
+		// Unbound key implicitly targets DefaultEndpoint; reuse only if active
+		// endpoint points to that same origin.
+		if sameOrigin(endpoint, DefaultEndpoint) {
+			return endpoint, p.keyVal, nil
+		}
+		ambiguousKeys = append(ambiguousKeys, p.keyVar)
+	}
+
+	if len(ambiguousKeys) > 0 {
+		keys := strings.Join(ambiguousKeys, "/")
+		return endpoint, "", fmt.Errorf(
+			"ambiguous API key configuration: %s is set without %s, while %s is set without a matching endpoint; set %s explicitly for %s (or unset %s if %s does not require authentication)",
+			active.epVar, active.keyVar, keys, active.keyVar, active.epVar, keys, active.epVar,
+		)
+	}
+	return endpoint, "", nil
+}
+
+// ResolveAPIKey returns the safely resolved Bearer token for the active
+// decision endpoint, or empty string if unset or ambiguous.
+func ResolveAPIKey() string {
+	_, key, err := ResolveEndpointAndAPIKey()
+	if err != nil {
+		return ""
+	}
+	return key
 }
 
 func NewClient() (*Client, error) {
-	key := strings.TrimSpace(os.Getenv("TYPESAFE_API_KEY"))
-	if key == "" {
-		return nil, fmt.Errorf("TYPESAFE_API_KEY is not set")
+	endpoint, apiKey, err := ResolveEndpointAndAPIKey()
+	if err != nil {
+		return nil, err
 	}
-	return &Client{
-		Endpoint:   DefaultEndpoint,
-		APIKey:     key,
-		HTTPClient: &http.Client{Timeout: 30 * time.Second},
+	model := ResolveModel()
+
+	timeout := 180 * time.Second
+	if key, raw := firstNonEmptyEnvWithName("DECISION_TIMEOUT", "STARTLUX_TIMEOUT"); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid %s %q: %w", key, raw, err)
+		}
+		timeout = d
+	}
+
+	c := &Client{
+		Endpoint:   endpoint,
+		Model:      model,
+		APIKey:     apiKey,
+		ThinkMode:  firstNonEmptyEnv("DECISION_THINK_MODE", "STARTLUX_THINK_MODE"),
+		HTTPClient: &http.Client{Timeout: timeout},
 		Retry:      DefaultRetryPolicy(),
-	}, nil
+	}
+	if key, raw := firstNonEmptyEnvWithName("DECISION_GATE", "STARTLUX_GATE"); raw != "" {
+		v, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid %s %q: %w", key, raw, err)
+		}
+		c.Gate = &v
+	}
+	if key, raw := firstNonEmptyEnvWithName("DECISION_THINK_BUDGET", "STARTLUX_THINK_BUDGET"); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid %s %q: %w", key, raw, err)
+		}
+		c.ThinkBudget = &v
+	}
+	if key, raw := firstNonEmptyEnvWithName("DECISION_MIX", "STARTLUX_MIX"); raw != "" {
+		v, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid %s %q: %w", key, raw, err)
+		}
+		c.Mix = &v
+	}
+	return c, nil
 }
 
 func (c *Client) SystemOne(ctx context.Context, req Request) (*Response, error) {
-	if req.Model == "" {
-		req.Model = DefaultModel
+	if req.Model == "" || (req.Model == DefaultModel && c.Model != "") {
+		if c.Model != "" {
+			req.Model = c.Model
+		} else {
+			req.Model = DefaultModel
+		}
+	}
+	if req.ThinkMode == "" && c.ThinkMode != "" {
+		req.ThinkMode = c.ThinkMode
+	}
+	if req.Gate == nil && c.Gate != nil {
+		req.Gate = c.Gate
+	}
+	if req.ThinkBudget == nil && c.ThinkBudget != nil {
+		req.ThinkBudget = c.ThinkBudget
+	}
+	if req.Mix == nil && c.Mix != nil {
+		req.Mix = c.Mix
 	}
 	if err := ValidateRequest(req); err != nil {
 		return nil, err
@@ -112,7 +362,9 @@ func (c *Client) doOnce(ctx context.Context, body []byte) (*Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	httpReq.Header.Set("Authorization", "Bearer "+c.APIKey)
+	if key := strings.TrimSpace(c.APIKey); key != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+key)
+	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
 	httpResp, err := c.HTTPClient.Do(httpReq)

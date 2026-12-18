@@ -16,25 +16,36 @@ import (
 
 	"mailboxboy/internal/config"
 	"mailboxboy/internal/gmailx"
+	"mailboxboy/internal/mailbox"
+	"mailboxboy/internal/typesafe"
 )
 
 type serveOpts struct {
+	mode   string
 	listen string
 	poll   time.Duration
 	apply  bool
 	max    int64
 	topic  string
 	token  string
+	idle   bool
 }
 
 func parseServeArgs(args []string) (serveOpts, error) {
+	imapCfg := config.LoadIMAPConfig()
 	o := serveOpts{
+		mode:   strings.TrimSpace(os.Getenv("MAILBOXBOY_MODE")),
 		listen: config.EnvOr("MAILBOXBOY_LISTEN", ":8080"),
 		poll:   config.EnvDuration("MAILBOXBOY_POLL", 5*time.Second),
 		apply:  true,
 		max:    50,
 		topic:  strings.TrimSpace(os.Getenv("GMAIL_PUBSUB_TOPIC")),
 		token:  strings.TrimSpace(os.Getenv("MAILBOXBOY_WEBHOOK_TOKEN")),
+		idle:   imapCfg.Idle,
+	}
+	if raw, rest, ok := flagVal(args, "--mode"); ok {
+		o.mode = strings.TrimSpace(raw)
+		args = rest
 	}
 	if raw, rest, ok := flagVal(args, "--listen"); ok {
 		o.listen = raw
@@ -68,40 +79,77 @@ func parseServeArgs(args []string) (serveOpts, error) {
 	if apply {
 		o.apply = true
 	}
+	args, noIdle := hasFlag(args, "--no-idle")
+	if noIdle {
+		o.idle = false
+	}
+	args, idleFlag := hasFlag(args, "--idle")
+	if idleFlag {
+		o.idle = true
+	}
 	if len(args) > 0 {
 		return o, fmt.Errorf("unexpected extra arguments: %s", strings.Join(args, " "))
 	}
+	resolved, err := config.ResolveMode(o.mode)
+	if err != nil {
+		return o, err
+	}
+	o.mode = resolved
 	return o, nil
 }
 
 type liveServer struct {
-	opts     serveOpts
-	kick     chan struct{}
-	mu       sync.Mutex
-	lastSync time.Time
-	lastErr  string
-	watchExp time.Time
+	opts         serveOpts
+	mb           mailbox.Client
+	info         mailbox.Info
+	kick         chan struct{}
+	mu           sync.Mutex
+	lastSync     time.Time
+	lastErr      string
+	watchExp     time.Time
+	idleActive   bool
+	dryRunCursor string
 }
 
-func cmdServe(ctx context.Context, args []string) error {
+func cmdServe(ctx context.Context, explicitMode string, args []string) error {
+	if explicitMode != "" {
+		args = append([]string{"--mode", explicitMode}, args...)
+	}
 	opts, err := parseServeArgs(args)
 	if err != nil {
+		return err
+	}
+	if _, err := typesafe.NewClient(); err != nil {
 		return err
 	}
 	if err := config.EnsureDirs(); err != nil {
 		return err
 	}
-	if _, err := gmailx.New(ctx); err != nil {
+	mb, err := openBackend(ctx, opts.mode)
+	if err != nil {
 		return err
 	}
-	if err := labelsEnsure(ctx); err != nil {
-		fmt.Fprintf(os.Stderr, "labels ensure: %v\n", err)
+	defer mb.Close()
+
+	info, err := mb.Info(ctx)
+	if err != nil {
+		info = mailbox.Info{Mode: mb.Mode()}
+	}
+	if opts.apply {
+		if err := labelsEnsureWithClient(ctx, mb); err != nil {
+			fmt.Fprintf(os.Stderr, "labels ensure: %v\n", err)
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	s := &liveServer{opts: opts, kick: make(chan struct{}, 1)}
+	s := &liveServer{
+		opts: opts,
+		mb:   mb,
+		info: info,
+		kick: make(chan struct{}, 1),
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.handleHealth)
 	mux.HandleFunc("/status", s.handleStatus)
@@ -111,16 +159,26 @@ func cmdServe(ctx context.Context, args []string) error {
 	httpSrv := &http.Server{Addr: opts.listen, Handler: mux}
 	errCh := make(chan error, 1)
 	go func() {
-		fmt.Fprintf(os.Stderr, "mailboxboy serve listen=%s poll=%s apply=%v topic=%q\n",
-			opts.listen, opts.poll, opts.apply, opts.topic)
+		fmt.Fprintf(os.Stderr, "mailboxboy serve mode=%s strategy=%s listen=%s poll=%s apply=%v topic=%q idle=%v\n",
+			info.Mode, info.Strategy, opts.listen, opts.poll, opts.apply, opts.topic, opts.idle)
 		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			errCh <- err
 		}
 	}()
 
 	if opts.topic != "" {
-		if err := s.registerWatch(ctx); err != nil {
-			fmt.Fprintf(os.Stderr, "gmail watch: %v (continuing with poll/webhook)\n", err)
+		if pw, ok := mb.(mailbox.PushWatcher); ok {
+			if err := s.registerWatch(ctx, pw); err != nil {
+				fmt.Fprintf(os.Stderr, "gmail watch: %v (continuing with poll/webhook)\n", err)
+			}
+		} else {
+			fmt.Fprintf(os.Stderr, "GMAIL_PUBSUB_TOPIC ignored in %s mode\n", mb.Mode())
+		}
+	}
+
+	if opts.idle {
+		if iw, ok := mb.(mailbox.IdleWatcher); ok {
+			go s.runIdle(ctx, iw)
 		}
 	}
 
@@ -142,6 +200,20 @@ func cmdServe(ctx context.Context, args []string) error {
 	return httpSrv.Shutdown(shutCtx)
 }
 
+func (s *liveServer) runIdle(ctx context.Context, iw mailbox.IdleWatcher) {
+	s.mu.Lock()
+	s.idleActive = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.idleActive = false
+		s.mu.Unlock()
+	}()
+	if err := iw.WatchIdle(ctx, s.request); err != nil && ctx.Err() == nil {
+		fmt.Fprintf(os.Stderr, "imap idle stopped: %v (continuing with poll)\n", err)
+	}
+}
+
 func (s *liveServer) loop(ctx context.Context) {
 	var pollC <-chan time.Time
 	if s.opts.poll > 0 {
@@ -150,7 +222,8 @@ func (s *liveServer) loop(ctx context.Context) {
 		pollC = t.C
 	}
 	var watchC <-chan time.Time
-	if s.opts.topic != "" {
+	pw, hasPush := s.mb.(mailbox.PushWatcher)
+	if s.opts.topic != "" && hasPush {
 		w := time.NewTicker(24 * time.Hour)
 		defer w.Stop()
 		watchC = w.C
@@ -164,7 +237,7 @@ func (s *liveServer) loop(ctx context.Context) {
 		case <-s.kick:
 			s.syncOnce(ctx)
 		case <-watchC:
-			if err := s.registerWatch(ctx); err != nil {
+			if err := s.registerWatch(ctx, pw); err != nil {
 				fmt.Fprintf(os.Stderr, "gmail watch renew: %v\n", err)
 			}
 		}
@@ -179,7 +252,14 @@ func (s *liveServer) request() {
 }
 
 func (s *liveServer) syncOnce(ctx context.Context) {
-	err := syncAndClassify(ctx, s.opts.max, s.opts.apply, false, true, true)
+	var previewCursor *string
+	if !s.opts.apply {
+		s.mu.Lock()
+		cur := s.dryRunCursor
+		s.mu.Unlock()
+		previewCursor = &cur
+	}
+	summary, err := runSyncWithCheckpoint(ctx, s.mb, s.opts.max, time.Time{}, config.Concurrency(), s.opts.apply, false, true, true, nil, previewCursor)
 	s.mu.Lock()
 	s.lastSync = time.Now()
 	if err != nil {
@@ -188,16 +268,19 @@ func (s *liveServer) syncOnce(ctx context.Context) {
 		fmt.Fprintf(os.Stderr, "sync: %v\n", err)
 		return
 	}
+	if previewCursor != nil && *previewCursor != "" {
+		s.dryRunCursor = *previewCursor
+	}
 	s.lastErr = ""
 	s.mu.Unlock()
+	if summary.Processed > 0 || summary.Skipped > 0 || summary.Failed > 0 {
+		fmt.Printf("classified %d messages (skipped=%d applied=%d failed=%d); mode=%s pack_mode=%s cursor=%s apply=%v\n",
+			summary.Processed, summary.Skipped, summary.Applied, summary.Failed, summary.Mode, summary.PackMode, summary.Cursor, summary.Apply)
+	}
 }
 
-func (s *liveServer) registerWatch(ctx context.Context) error {
-	gc, err := gmailx.New(ctx)
-	if err != nil {
-		return err
-	}
-	_, exp, err := gc.Watch(ctx, s.opts.topic)
+func (s *liveServer) registerWatch(ctx context.Context, pw mailbox.PushWatcher) error {
+	_, exp, err := pw.Watch(ctx, s.opts.topic)
 	if err != nil {
 		return err
 	}
@@ -234,6 +317,10 @@ func (s *liveServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"ok":            s.lastErr == "",
+		"mode":          s.opts.mode,
+		"backend":       s.info.Backend,
+		"strategy":      s.info.Strategy,
+		"idle_active":   s.idleActive,
 		"apply":         s.opts.apply,
 		"poll":          s.opts.poll.String(),
 		"last_sync":     s.lastSync.Format(time.RFC3339),

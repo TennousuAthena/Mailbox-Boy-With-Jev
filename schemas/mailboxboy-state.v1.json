@@ -4,7 +4,7 @@
   "title": "MailboxBoy state v1",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "email", "owner", "taxonomy"],
+  "required": ["schema_version", "email", "owner"],
   "properties": {
     "schema_version": {
       "type": "string",
@@ -42,6 +42,34 @@
         "snippet": {
           "type": "string",
           "maxLength": 512
+        },
+        "body_mode": {
+          "type": "string",
+          "enum": ["text", "rendered", "raw_html"]
+        },
+        "auth": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "spf": { "type": "string" },
+            "dkim": { "type": "string" },
+            "dmarc": { "type": "string" },
+            "dkim_pass_domains": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "dkim_from_aligned": { "type": "boolean" },
+            "return_path_domain": { "type": "string" },
+            "reply_to_domain": { "type": "string" },
+            "reply_to_mismatch": { "type": "boolean" },
+            "sending_service": { "type": "string" },
+            "forwarded_via": { "type": "string" },
+            "link_domains": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "has_aligned_link": { "type": "boolean" }
+          }
         }
       }
     },

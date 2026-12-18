@@ -2,6 +2,7 @@ package policy
 
 import (
 	"math"
+	"sort"
 	"strings"
 
 	"mailboxboy/internal/config"
@@ -61,6 +62,15 @@ func Decide(doc taxonomy.Document, email mail.Email, resp *typesafe.Response) De
 			d.Labels = appendUnique(d.Labels, config.SecurityLabel)
 		}
 		return d
+	} else if spamHigh || fraudHigh {
+		d.NeedsReview = true
+		d.Labels = appendUnique(d.Labels, config.ReviewLabel)
+		if fraudHigh {
+			d.Labels = appendUnique(d.Labels, config.SecurityLabel)
+			d.Notes = append(d.Notes, "fraud above threshold (dump_to_gmail_spam=false)")
+		} else {
+			d.Notes = append(d.Notes, "spam above threshold (dump_to_gmail_spam=false)")
+		}
 	} else if safetyGray(doc, spamNoul, fraudNoul) {
 		d.NeedsReview = true
 		d.Labels = appendUnique(d.Labels, config.ReviewLabel)
@@ -72,6 +82,14 @@ func Decide(doc taxonomy.Document, email mail.Email, resp *typesafe.Response) De
 	}
 
 	appliedUser := false
+	// Handle compact choice.category answer when present (single forward pass over life categories).
+	if choiceAns, ok := resp.Answers[typesafe.QuestionChoiceCategory]; ok && choiceAns.Type == "choice" {
+		appliedChoice := applyCategoryChoice(doc, choiceAns, &d)
+		if appliedChoice {
+			appliedUser = true
+		}
+	}
+
 	for _, label := range doc.Labels {
 		if !label.Enabled {
 			continue
@@ -100,6 +118,51 @@ func Decide(doc taxonomy.Document, email mail.Email, resp *typesafe.Response) De
 		d.Notes = append(d.Notes, "no user label crossed its threshold")
 	}
 	return d
+}
+
+func applyCategoryChoice(doc taxonomy.Document, ans typesafe.Answer, d *Decision) bool {
+	type cand struct {
+		label taxonomy.Label
+		prob  float64
+	}
+	var cands []cand
+	for _, l := range doc.Labels {
+		if !l.Enabled || l.Type == "score" || l.ID == "needs_reply" {
+			continue
+		}
+		if p, ok := ans.Probabilities[l.ID]; ok {
+			cands = append(cands, cand{label: l, prob: p})
+		}
+	}
+	if len(cands) == 0 {
+		return false
+	}
+	sort.Slice(cands, func(i, j int) bool { return cands[i].prob > cands[j].prob })
+
+	// If "other" is clearly dominant (>= 0.55) and top real category is weak (< 0.40),
+	// treat as a valid "no category" decision without forcing 待复核.
+	otherProb := ans.Probabilities["other"]
+	if otherProb >= 0.55 && cands[0].prob < 0.40 {
+		return true
+	}
+
+	applied := false
+	// Primary category triggers at >= 0.45 (or label threshold if lower);
+	// secondary categories also attach at >= 0.30 to preserve multi-label semantics in one pass.
+	for i, c := range cands {
+		th := 0.45
+		if c.label.Threshold > 0 && c.label.Threshold < th {
+			th = c.label.Threshold
+		}
+		if i > 0 {
+			th = 0.30
+		}
+		if c.prob >= th {
+			d.Labels = appendUnique(d.Labels, gmailName(c.label))
+			applied = true
+		}
+	}
+	return applied
 }
 
 func applyScore(resp *typesafe.Response, label taxonomy.Label) ([]string, bool) {

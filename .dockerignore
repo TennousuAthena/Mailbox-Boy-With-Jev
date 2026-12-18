@@ -6,6 +6,7 @@ testdata
 .env.example
 *.db
 *.test
+/bin
 /mailboxboy
 /config/*
 /data/*

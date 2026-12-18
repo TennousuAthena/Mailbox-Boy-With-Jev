@@ -12,7 +12,8 @@
       "additionalProperties": {
         "oneOf": [
           { "$ref": "#/$defs/noulAnswer" },
-          { "$ref": "#/$defs/scoreAnswer" }
+          { "$ref": "#/$defs/scoreAnswer" },
+          { "$ref": "#/$defs/choiceAnswer" }
         ]
       }
     },
@@ -38,6 +39,20 @@
           "minProperties": 2,
           "additionalProperties": { "type": "string" }
         },
+        "probabilities": {
+          "type": "object",
+          "minProperties": 2,
+          "additionalProperties": { "type": "number", "minimum": 0, "maximum": 1 }
+        },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "choiceAnswer": {
+      "type": "object",
+      "required": ["type", "choice", "probabilities", "confidence"],
+      "properties": {
+        "type": { "const": "choice" },
+        "choice": { "type": ["string", "null"] },
         "probabilities": {
           "type": "object",
           "minProperties": 2,

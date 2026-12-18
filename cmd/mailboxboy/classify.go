@@ -5,29 +5,38 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
 	"mailboxboy/internal/app"
 	"mailboxboy/internal/classify"
 	"mailboxboy/internal/config"
-	"mailboxboy/internal/gmailx"
 	"mailboxboy/internal/mail"
+	"mailboxboy/internal/mailbox"
 	"mailboxboy/internal/policy"
 	"mailboxboy/internal/store"
 	"mailboxboy/internal/taxonomy"
 	"mailboxboy/internal/typesafe"
 )
 
-func cmdClassify(ctx context.Context, args []string) error {
+func cmdClassify(ctx context.Context, explicitMode string, args []string) error {
+	if m, rest, ok := flagVal(args, "--mode"); ok {
+		if explicitMode == "" {
+			explicitMode = m
+		}
+		args = rest
+	}
 	emlPath, args, hasEML := flagVal(args, "--eml")
 	id, args, hasID := flagVal(args, "--id")
 	args, dump := hasFlag(args, "--dump-request")
 	args, apply := hasFlag(args, "--apply")
+	_, asJSON := hasFlag(args, "--json")
 	_ = args
 	if hasEML == hasID {
-		return fmt.Errorf("usage: mailboxboy classify --eml FILE | --id GMAIL_ID")
+		return fmt.Errorf("usage: mailboxboy classify --eml FILE | --id MSG_ID")
+	}
+	if apply && !hasID {
+		return fmt.Errorf("--apply requires --id")
 	}
 	doc, err := app.LoadTaxonomy()
 	if err != nil {
@@ -37,8 +46,8 @@ func cmdClassify(ctx context.Context, args []string) error {
 		email     mail.Email
 		messageID string
 		threadID  string
-		historyID string
-		labelIDs  []string
+		cursor    string
+		mb        mailbox.Client
 	)
 	if hasEML {
 		raw, err := os.ReadFile(emlPath)
@@ -51,23 +60,23 @@ func cmdClassify(ctx context.Context, args []string) error {
 		}
 		messageID = emlPath
 	} else {
-		gc, err := gmailx.New(ctx)
+		mb, err = openBackend(ctx, explicitMode)
 		if err != nil {
 			return err
 		}
-		msg, err := gc.Fetch(ctx, id)
+		defer mb.Close()
+		msg, err := mb.Fetch(ctx, id)
 		if err != nil {
 			return err
 		}
-		if gmailx.HasSpam(msg.LabelIDs) {
-			fmt.Printf("skip %s: already in Gmail SPAM\n", id)
+		if msg.IsSpam {
+			fmt.Printf("skip %s: already in SPAM\n", id)
 			return nil
 		}
 		email = msg.Email
 		messageID = msg.ID
 		threadID = msg.ThreadID
-		historyID = strconv.FormatUint(msg.HistoryID, 10)
-		labelIDs = msg.LabelIDs
+		cursor = msg.Cursor
 	}
 	req, err := classify.BuildRequest(doc, email)
 	if err != nil {
@@ -90,26 +99,43 @@ func cmdClassify(ctx context.Context, args []string) error {
 		return err
 	}
 	printDecision(messageID, email, doc, resp, dec)
-	if err := persistClassification(doc, messageID, threadID, historyID, email, resp, dec); err != nil {
-		return err
-	}
 	if apply {
-		if !hasID {
-			return fmt.Errorf("--apply requires --id (Gmail)")
+		if err := applyDecisionWithClient(ctx, mb, doc, messageID, dec, nil); err != nil {
+			return err
 		}
-		return applyDecision(ctx, doc, messageID, labelIDs, dec)
+		if err := persistClassification(doc, messageID, threadID, cursor, email, resp, dec); err != nil {
+			return err
+		}
+	}
+	if asJSON {
+		return writeJSONStdout(map[string]any{
+			"id":           messageID,
+			"from":         email.FromAddress,
+			"subject":      email.Subject,
+			"date":         email.Date,
+			"body_mode":    email.BodyMode,
+			"auth":         email.Auth,
+			"pack_version": classify.EffectivePackVersion(doc),
+			"model":        resp.Model,
+			"usage":        resp.Usage,
+			"answers":      resp.Answers,
+			"decision":     dec,
+			"applied":      apply,
+		})
 	}
 	return nil
 }
 
 func printDecision(id string, email mail.Email, doc taxonomy.Document, resp *typesafe.Response, dec policy.Decision) {
-	fmt.Fprintf(os.Stderr, "id=%s from=%s subject=%q pack=%s\n", id, email.FromAddress, email.Subject, doc.PackVersion())
+	fmt.Fprintf(os.Stderr, "id=%s from=%s subject=%q pack=%s\n", id, email.FromAddress, email.Subject, classify.EffectivePackVersion(doc))
 	if resp != nil {
-		fmt.Fprintf(os.Stderr, "jev model=%s in=%d out=%d\n", resp.Model, resp.Usage.InputTokens, resp.Usage.OutputTokens)
+		fmt.Fprintf(os.Stderr, "decision model=%s in=%d out=%d\n", resp.Model, resp.Usage.InputTokens, resp.Usage.OutputTokens)
 		for k, a := range resp.Answers {
 			switch a.Type {
 			case "noul":
 				fmt.Fprintf(os.Stderr, "  %s noul=%.3f\n", k, a.NoulValue())
+			case "choice":
+				fmt.Fprintf(os.Stderr, "  %s choice=%s p=%.3f confidence=%.3f\n", k, a.Choice, a.Probabilities[a.Choice], a.ConfidenceValue())
 			case "score":
 				fmt.Fprintf(os.Stderr, "  %s score=%.3f confidence=%.3f\n", k, a.ScoreValue(), a.ConfidenceValue())
 			}
@@ -125,6 +151,10 @@ func persistClassification(doc taxonomy.Document, id, thread, hist string, email
 		return err
 	}
 	defer db.Close()
+	return upsertClassification(db, doc, id, thread, hist, email, resp, dec)
+}
+
+func upsertClassification(db *store.DB, doc taxonomy.Document, id, thread, hist string, email mail.Email, resp *typesafe.Response, dec policy.Decision) error {
 	return db.Upsert(store.Record{
 		MessageID:    id,
 		ThreadID:     thread,
@@ -134,50 +164,11 @@ func persistClassification(doc taxonomy.Document, id, thread, hist string, email
 		Date:         email.Date,
 		Snippet:      email.Snippet,
 		ClassifiedAt: time.Now(),
-		PackVersion:  doc.PackVersion(),
+		PackVersion:  classify.EffectivePackVersion(doc),
 		DumpToSpam:   dec.DumpToSpam,
 		NeedsReview:  dec.NeedsReview,
 		Labels:       dec.Labels,
 		AnswersJSON:  store.MustJSON(resp),
 		DecisionJSON: store.EncodeDecision(dec),
 	})
-}
-
-func applyDecision(ctx context.Context, doc taxonomy.Document, messageID string, current []string, dec policy.Decision) error {
-	add := make([]string, 0, len(dec.Labels)+1)
-	for _, name := range dec.Labels {
-		name = strings.TrimSpace(name)
-		if name != "" {
-			add = append(add, name)
-		}
-	}
-	var remove []string
-	if dec.RemoveInbox {
-		remove = append(remove, "INBOX")
-	}
-	if dec.DumpToSpam {
-		add = append(add, "SPAM")
-	}
-	if len(add) == 0 && len(remove) == 0 {
-		return nil
-	}
-	gc, err := gmailx.New(ctx)
-	if err != nil {
-		return err
-	}
-	names := append([]string{}, add...)
-	names = append(names, app.CollectGmailNames(doc)...)
-	idMap, err := gc.EnsureLabels(ctx, names)
-	if err != nil {
-		return err
-	}
-	if dec.DumpToSpam {
-		idMap["SPAM"] = "SPAM"
-	}
-	if err := gc.Apply(ctx, messageID, add, remove, idMap); err != nil {
-		return err
-	}
-	_ = current
-	fmt.Fprintf(os.Stderr, "applied labels to %s\n", messageID)
-	return nil
 }

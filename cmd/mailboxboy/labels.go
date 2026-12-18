@@ -7,11 +7,12 @@ import (
 	"strings"
 
 	"mailboxboy/internal/app"
-	"mailboxboy/internal/gmailx"
+	"mailboxboy/internal/classify"
+	"mailboxboy/internal/mailbox"
 	"mailboxboy/internal/taxonomy"
 )
 
-func cmdLabels(ctx context.Context, args []string) error {
+func cmdLabels(ctx context.Context, explicitMode string, args []string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("usage: mailboxboy labels init|list|add|set|disable|ensure|strip")
 	}
@@ -25,9 +26,19 @@ func cmdLabels(ctx context.Context, args []string) error {
 		fmt.Println("wrote", path)
 		return nil
 	case "list":
+		_, asJSON := hasFlag(args[1:], "--json")
 		doc, err := app.LoadTaxonomy()
 		if err != nil {
 			return err
+		}
+		if asJSON {
+			return writeJSONStdout(map[string]any{
+				"pack_version":           doc.PackVersion(),
+				"effective_pack_version": classify.EffectivePackVersion(doc),
+				"safety":                 doc.Safety,
+				"owner":                  doc.Owner,
+				"labels":                 doc.Labels,
+			})
 		}
 		fmt.Printf("spam: enabled=%v dump=%v threshold=%.2f\n", doc.Safety.Spam.Enabled, doc.Safety.Spam.DumpToGmailSpam, doc.Safety.Spam.Threshold)
 		fmt.Printf("fraud: enabled=%v dump=%v threshold=%.2f\n", doc.Safety.Fraud.Enabled, doc.Safety.Fraud.DumpToGmailSpam, doc.Safety.Fraud.Threshold)
@@ -46,9 +57,9 @@ func cmdLabels(ctx context.Context, args []string) error {
 		}
 		return labelsDisable(args[1])
 	case "ensure":
-		return labelsEnsure(ctx)
+		return labelsEnsure(ctx, explicitMode, args[1:])
 	case "strip":
-		return labelsStrip(ctx, args[1:])
+		return labelsStrip(ctx, explicitMode, args[1:])
 	default:
 		return fmt.Errorf("unknown labels subcommand %q", args[0])
 	}
@@ -176,41 +187,53 @@ func labelsDisable(id string) error {
 	return nil
 }
 
-func labelsEnsure(ctx context.Context) error {
+func labelsEnsure(ctx context.Context, explicitMode string, args []string) error {
+	if m, _, ok := flagVal(args, "--mode"); ok && explicitMode == "" {
+		explicitMode = m
+	}
+	mb, err := openBackend(ctx, explicitMode)
+	if err != nil {
+		return err
+	}
+	defer mb.Close()
+	return labelsEnsureWithClient(ctx, mb)
+}
+
+func labelsEnsureWithClient(ctx context.Context, mb mailbox.Client) error {
 	doc, err := app.LoadTaxonomy()
 	if err != nil {
 		return err
 	}
-	gc, err := gmailx.New(ctx)
-	if err != nil {
-		return err
-	}
 	names := app.CollectGmailNames(doc)
-	ids, err := gc.EnsureLabels(ctx, names)
-	if err != nil {
+	if err := mb.EnsureLabels(ctx, names); err != nil {
 		return err
 	}
-	fmt.Printf("ensured %d gmail labels (%s)\n", len(names), strings.Join(names, ", "))
-	_ = ids
+	fmt.Printf("ensured %d labels in %s mode (%s)\n", len(names), mb.Mode(), strings.Join(names, ", "))
 	return nil
 }
 
-func labelsStrip(ctx context.Context, args []string) error {
+func labelsStrip(ctx context.Context, explicitMode string, args []string) error {
+	if m, rest, ok := flagVal(args, "--mode"); ok {
+		if explicitMode == "" {
+			explicitMode = m
+		}
+		args = rest
+	}
 	among, args, hasIf := flagVal(args, "--if")
 	if len(args) != 1 {
 		return fmt.Errorf("usage: mailboxboy labels strip NAME [--if OTHER]")
 	}
 	name := args[0]
-	gc, err := gmailx.New(ctx)
+	mb, err := openBackend(ctx, explicitMode)
 	if err != nil {
 		return err
 	}
-	var n int
+	defer mb.Close()
+	target := name
 	if hasIf {
-		n, err = gc.StripLabelWhere(ctx, name, among)
-	} else {
-		n, err = gc.StripLabel(ctx, name)
+		target = among
 	}
+	n, err := mb.StripLabelWhere(ctx, name, target)
 	if err != nil {
 		return err
 	}

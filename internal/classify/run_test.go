@@ -50,6 +50,11 @@ func TestRunWithFakeJev(t *testing.T) {
 					n = 0.9
 				}
 				answers[id] = map[string]any{"type": "noul", "noul": n}
+			case "choice":
+				answers[id] = map[string]any{
+					"type": "choice", "choice": "campus", "confidence": 0.88,
+					"probabilities": map[string]float64{"campus": 0.62, "finance": 0.34, "other": 0.04},
+				}
 			case "score":
 				conf := 0.85
 				sc := 1.0

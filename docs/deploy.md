@@ -1,6 +1,6 @@
 # Deploy
 
-MailboxBoy is meant to run as a single Compose service on a machine you control. The image contains **only the binary**. Taxonomy, OAuth, the TypeSafe key, and SQLite stay on the host.
+MailboxBoy is meant to run as a single Compose service on a machine you control. The image contains **only the binary**. Taxonomy, credentials, optional OAuth tokens, and SQLite stay on the host.
 
 ## What to copy
 
@@ -8,17 +8,17 @@ Never bake these into the image or commit them:
 
 | Host file | Role |
 | --- | --- |
-| `.env` | `TYPESAFE_API_KEY=…` |
-| `config/credentials.json` | Gmail Desktop OAuth client |
-| `config/token.json` | User refresh token (`mailboxboy auth` on a machine with a browser) |
+| `.env` | `MAILBOXBOY_MODE=imap`, `IMAP_HOST`, `IMAP_USER`, `IMAP_PASS`, `DECISION_ENDPOINT`, `DECISION_MODEL`, and optional `DECISION_API_KEY` |
+| `config/credentials.json` | Standalone mode only: Gmail Desktop OAuth client |
+| `config/token.json` | Standalone mode only: User refresh token (`mailboxboy --mode standalone auth`) |
 | `config/taxonomy.yaml` | Categories |
-| `data/mailbox.db` | Optional; keeps history cursor and review rows |
+| `data/mailbox.db` | Optional; keeps sync cursor and review rows |
 
-Authorize on a laptop first, then copy `token.json`. The daemon cannot complete the localhost OAuth bounce by itself.
+In **IMAP mode**, no browser OAuth step or `credentials.json`/`token.json` is needed — put `IMAP_HOST`, `IMAP_USER`, and `IMAP_PASS` in `.env` and start Compose directly. In **standalone mode**, authorize on a laptop first, then copy `token.json` (the daemon cannot complete the localhost OAuth bounce by itself).
 
 ## Layout on the server
 
-Example used in production: `qctech@host:~/App/MailboxBoy`.
+Example layout on a Linux host: `user@host:~/App/MailboxBoy`.
 
 ```text
 MailboxBoy/
@@ -37,10 +37,13 @@ MailboxBoy/
 
 - `MAILBOXBOY_LISTEN=:8080`
 - `MAILBOXBOY_POLL=5s`
-- `TZ=Asia/Hong_Kong`
+- `MAILBOXBOY_REQUIRE_DECISION_ENDPOINT=true` (fails fast before serving `/healthz` unless `.env` sets `DECISION_ENDPOINT`, `STARTLUX_ENDPOINT`, or `TYPESAFE_ENDPOINT`)
+- `TZ=${TZ:-UTC}`
 - `restart: unless-stopped`
 
-The container user is uid **1000**. Host files should be owned by that uid (typical `qctech` / first Linux user). If the bind mount is root-owned, set `user: "0:0"` in Compose.
+Set `DECISION_ENDPOINT` (and optional `DECISION_API_KEY` / `DECISION_MODEL`) explicitly in `.env` — prefer an `https://` URL for remote endpoints, or `http://host.docker.internal:8000/v1/systemone` only when targeting a trusted Decision / System One server on the same Docker host. Legacy `STARTLUX_ENDPOINT` / `TYPESAFE_ENDPOINT` values in `.env` also continue to work.
+
+The container user is uid **1000**. Host files should be owned by that uid (typically the first non-root Linux user). If the bind mount is root-owned, set `user: "0:0"` in Compose.
 
 ## Bring-up
 
@@ -50,7 +53,7 @@ On the laptop (after `auth` + `labels init`):
 mkdir -p config data
 cp .env.example .env   # then edit
 cp ~/.config/mailboxboy/{credentials.json,token.json,taxonomy.yaml} ./config/
-cp ~/.local/share/mailboxboy/mailbox.db ./data/   # optional
+cp ~/.local/share/mailboxboy/mailbox.db ./data/   # optional (stop local mailboxboy first)
 
 rsync -az --exclude '.git' --exclude '.env' ./ user@server:~/App/MailboxBoy/
 rsync -az .env user@server:~/App/MailboxBoy/.env
@@ -80,7 +83,7 @@ Published port: `8080`. Restrict it to LAN or localhost if the host is exposed.
 1. Ensures Gmail labels from the taxonomy.
 2. If SQLite already has `history_id`, only **new** `messageAdded` events are classified.
 3. If the database is empty, the cursor is set to **now** (no 500-message backfill).
-4. Each new INBOX message is sent to Jev and labels are applied (`serve` defaults to `--apply`).
+4. Each new INBOX message is classified by the configured Decision / System One endpoint and labels are applied (`serve` defaults to `--apply`).
 
 Kick without waiting for the poll:
 
@@ -116,12 +119,12 @@ rsync -az --exclude '.git' --exclude '.env' --exclude 'config/' --exclude 'data/
 ssh user@server 'cd ~/App/MailboxBoy && docker compose up -d --build'
 ```
 
-Keep `config/` and `data/` on the server; do not `--delete` them.
+Keep `config/` and `data/` on the server; do not `--delete` them. If upgrading from an older `docker-compose.yml` that defaulted to `host.docker.internal:8000`, make sure `.env` explicitly sets `DECISION_ENDPOINT` (or `STARTLUX_ENDPOINT`) so startup validation succeeds.
 
 ## Backup
 
 - `config/token.json` — re-auth if lost
-- `data/mailbox.db` — history cursor and review notes
+- `data/mailbox.db` — history cursor, review notes, and IMAP copy mappings. Stop MailboxBoy before copying `mailbox.db`, or take a consistent online snapshot with `sqlite3 data/mailbox.db ".backup data/mailbox.backup.db"` so no transaction is in flight.
 - `config/taxonomy.yaml` — your category text
 
 ## Logs and failure
@@ -135,7 +138,7 @@ Common cases:
 | Symptom | Likely cause |
 | --- | --- |
 | `gmail token missing` | `config/token.json` not mounted or wrong mode |
-| `TYPESAFE_API_KEY is not set` | `.env` missing next to Compose file |
+| `401 Unauthorized` from decision server | `DECISION_API_KEY` (or legacy `STARTLUX_API_KEY`) missing or invalid in `.env` |
 | `No label or Classification Label updates` | Empty decision; current builds skip empty `messages.modify` |
 | Watch errors, poll still works | Pub/Sub topic/IAM; safe to ignore if poll is enough |
 | Permission denied on `token.json` | uid 1000 cannot write refreshed tokens |

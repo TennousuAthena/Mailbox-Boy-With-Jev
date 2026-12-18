@@ -266,6 +266,18 @@ func (d *Document) SetSafetyEnabled(kind string, enabled bool) error {
 	return Validate(*d)
 }
 
+func (d *Document) SetSafetyDump(kind string, dump bool) error {
+	switch kind {
+	case "spam":
+		d.Safety.Spam.DumpToGmailSpam = dump
+	case "fraud":
+		d.Safety.Fraud.DumpToGmailSpam = dump
+	default:
+		return fmt.Errorf("unknown safety switch %q (spam or fraud)", kind)
+	}
+	return Validate(*d)
+}
+
 func SlugID(name string) (string, error) {
 	s := strings.ToLower(strings.TrimSpace(name))
 	s = strings.ReplaceAll(s, "-", "_")
