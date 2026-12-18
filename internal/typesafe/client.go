@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -80,15 +81,23 @@ func firstNonEmptyEnv(keys ...string) string {
 
 // ResolveRawEndpoint returns the configured decision endpoint from environment
 // variables without normalizing or falling back to DefaultEndpoint.
-// Explicit endpoint variables take precedence over DECISION_DEFAULT_ENDPOINT
-// (used by container setups such as Docker Compose as a host-gateway fallback).
 func ResolveRawEndpoint() string {
 	return firstNonEmptyEnv(
 		"DECISION_ENDPOINT",
 		"STARTLUX_ENDPOINT",
 		"TYPESAFE_ENDPOINT",
-		"DECISION_DEFAULT_ENDPOINT",
 	)
+}
+
+// RequireDecisionEndpoint reports whether an explicit decision endpoint env var
+// (DECISION_ENDPOINT, STARTLUX_ENDPOINT, or TYPESAFE_ENDPOINT) is required.
+func RequireDecisionEndpoint() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("MAILBOXBOY_REQUIRE_DECISION_ENDPOINT"))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }
 
 // ResolveModel returns the configured decision model ID, falling back to DefaultModel.
@@ -99,27 +108,142 @@ func ResolveModel() string {
 	return DefaultModel
 }
 
-// ResolveAPIKey returns the configured Bearer token for the active decision
-// endpoint namespace, if any. When an explicit endpoint variable is set, only
-// the matching namespace's API key is returned so credentials are never sent to
-// a different host configured under another variable name.
-func ResolveAPIKey() string {
-	switch key, _ := firstNonEmptyEnvWithName("DECISION_ENDPOINT", "STARTLUX_ENDPOINT", "TYPESAFE_ENDPOINT"); key {
-	case "DECISION_ENDPOINT":
-		return firstNonEmptyEnv("DECISION_API_KEY")
-	case "STARTLUX_ENDPOINT":
-		return firstNonEmptyEnv("STARTLUX_API_KEY")
-	case "TYPESAFE_ENDPOINT":
-		return firstNonEmptyEnv("TYPESAFE_API_KEY")
-	default:
-		return firstNonEmptyEnv("DECISION_API_KEY", "STARTLUX_API_KEY", "TYPESAFE_API_KEY")
+func canonicalOrigin(raw string) (string, bool) {
+	u, err := url.Parse(NormalizeEndpoint(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" || u.Opaque != "" {
+		return "", false
 	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if port == "" {
+		switch scheme {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		}
+	}
+	return scheme + "://" + net.JoinHostPort(host, port), true
+}
+
+func sameOrigin(a, b string) bool {
+	oa, oka := canonicalOrigin(a)
+	ob, okb := canonicalOrigin(b)
+	return oka && okb && oa == ob
+}
+
+type endpointKeyPair struct {
+	epVar  string
+	epVal  string
+	keyVar string
+	keyVal string
+}
+
+// ResolveEndpointAndAPIKey resolves the active decision endpoint and Bearer
+// token safely across DECISION_*, STARTLUX_*, and TYPESAFE_* env vars:
+//   - If MAILBOXBOY_REQUIRE_DECISION_ENDPOINT=true and no explicit endpoint is
+//     configured, returns an actionable error rather than falling back to
+//     loopback or an implicit host gateway.
+//   - When an explicit endpoint is set and its matching API key is set, uses
+//     that exact pair.
+//   - Legacy/alias keys are reused only when endpoint settings establish the
+//     same scheme+host+port (including default http://127.0.0.1:8000 when the
+//     alias endpoint is unset).
+//   - Keys explicitly bound to a different origin are ignored so tokens never
+//     leak across hosts.
+//   - Unbound legacy/bare keys paired with a non-default explicit endpoint
+//     return an actionable migration error instead of leaking or silently
+//     failing with HTTP 401.
+func ResolveEndpointAndAPIKey() (string, string, error) {
+	pairs := []endpointKeyPair{
+		{
+			epVar:  "DECISION_ENDPOINT",
+			epVal:  strings.TrimSpace(os.Getenv("DECISION_ENDPOINT")),
+			keyVar: "DECISION_API_KEY",
+			keyVal: strings.TrimSpace(os.Getenv("DECISION_API_KEY")),
+		},
+		{
+			epVar:  "STARTLUX_ENDPOINT",
+			epVal:  strings.TrimSpace(os.Getenv("STARTLUX_ENDPOINT")),
+			keyVar: "STARTLUX_API_KEY",
+			keyVal: strings.TrimSpace(os.Getenv("STARTLUX_API_KEY")),
+		},
+		{
+			epVar:  "TYPESAFE_ENDPOINT",
+			epVal:  strings.TrimSpace(os.Getenv("TYPESAFE_ENDPOINT")),
+			keyVar: "TYPESAFE_API_KEY",
+			keyVal: strings.TrimSpace(os.Getenv("TYPESAFE_API_KEY")),
+		},
+	}
+
+	activeIdx := -1
+	for i, p := range pairs {
+		if p.epVal != "" {
+			activeIdx = i
+			break
+		}
+	}
+
+	if activeIdx < 0 {
+		if RequireDecisionEndpoint() {
+			return "", "", fmt.Errorf("decision endpoint not configured (MAILBOXBOY_REQUIRE_DECISION_ENDPOINT=true): set DECISION_ENDPOINT (or legacy STARTLUX_ENDPOINT / TYPESAFE_ENDPOINT) in .env, e.g. https://your-decision-host/v1/systemone or http://host.docker.internal:8000/v1/systemone for a trusted local host server")
+		}
+		return DefaultEndpoint, firstNonEmptyEnv("DECISION_API_KEY", "STARTLUX_API_KEY", "TYPESAFE_API_KEY"), nil
+	}
+
+	active := pairs[activeIdx]
+	endpoint := NormalizeEndpoint(active.epVal)
+	if active.keyVal != "" {
+		return endpoint, active.keyVal, nil
+	}
+
+	var ambiguousKeys []string
+	for i, p := range pairs {
+		if i == activeIdx || p.keyVal == "" {
+			continue
+		}
+		if p.epVal != "" {
+			if sameOrigin(endpoint, p.epVal) {
+				return endpoint, p.keyVal, nil
+			}
+			// Explicitly bound to a different server: never send cross-host.
+			continue
+		}
+		// Unbound key implicitly targets DefaultEndpoint; reuse only if active
+		// endpoint points to that same origin.
+		if sameOrigin(endpoint, DefaultEndpoint) {
+			return endpoint, p.keyVal, nil
+		}
+		ambiguousKeys = append(ambiguousKeys, p.keyVar)
+	}
+
+	if len(ambiguousKeys) > 0 {
+		keys := strings.Join(ambiguousKeys, "/")
+		return endpoint, "", fmt.Errorf(
+			"ambiguous API key configuration: %s is set without %s, while %s is set without a matching endpoint; set %s explicitly for %s (or unset %s if %s does not require authentication)",
+			active.epVar, active.keyVar, keys, active.keyVar, active.epVar, keys, active.epVar,
+		)
+	}
+	return endpoint, "", nil
+}
+
+// ResolveAPIKey returns the safely resolved Bearer token for the active
+// decision endpoint, or empty string if unset or ambiguous.
+func ResolveAPIKey() string {
+	_, key, err := ResolveEndpointAndAPIKey()
+	if err != nil {
+		return ""
+	}
+	return key
 }
 
 func NewClient() (*Client, error) {
-	endpoint := NormalizeEndpoint(ResolveRawEndpoint())
+	endpoint, apiKey, err := ResolveEndpointAndAPIKey()
+	if err != nil {
+		return nil, err
+	}
 	model := ResolveModel()
-	apiKey := ResolveAPIKey()
 
 	timeout := 180 * time.Second
 	if key, raw := firstNonEmptyEnvWithName("DECISION_TIMEOUT", "STARTLUX_TIMEOUT"); raw != "" {

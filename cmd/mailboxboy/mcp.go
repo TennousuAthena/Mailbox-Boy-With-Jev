@@ -81,22 +81,23 @@ func formatReviewItems(rows []store.Record) []ReviewItem {
 }
 
 type StatusReport struct {
-	Mode              string        `json:"mode"`
-	BackendConnected  bool          `json:"backend_connected"`
-	BackendError      string        `json:"backend_error,omitempty"`
-	Backend           *mailbox.Info `json:"backend,omitempty"`
-	DecisionEndpoint  string        `json:"decision_endpoint"`
-	DecisionModel     string        `json:"decision_model"`
-	DecisionAPIKeySet bool          `json:"decision_api_key_set"`
-	PackMode          string        `json:"pack_mode"`
-	BodyMode          string        `json:"body_mode"`
-	BodyMaxChars      int           `json:"body_max_chars"`
-	IncludeAuth       bool          `json:"include_auth"`
-	Concurrency       int           `json:"concurrency"`
-	Taxonomy          *TaxonomyInfo `json:"taxonomy,omitempty"`
-	TaxonomyError     string        `json:"taxonomy_error,omitempty"`
-	Store             *StoreStats   `json:"store,omitempty"`
-	StoreError        string        `json:"store_error,omitempty"`
+	Mode                string        `json:"mode"`
+	BackendConnected    bool          `json:"backend_connected"`
+	BackendError        string        `json:"backend_error,omitempty"`
+	Backend             *mailbox.Info `json:"backend,omitempty"`
+	DecisionEndpoint    string        `json:"decision_endpoint"`
+	DecisionModel       string        `json:"decision_model"`
+	DecisionAPIKeySet   bool          `json:"decision_api_key_set"`
+	DecisionConfigError string        `json:"decision_config_error,omitempty"`
+	PackMode            string        `json:"pack_mode"`
+	BodyMode            string        `json:"body_mode"`
+	BodyMaxChars        int           `json:"body_max_chars"`
+	IncludeAuth         bool          `json:"include_auth"`
+	Concurrency         int           `json:"concurrency"`
+	Taxonomy            *TaxonomyInfo `json:"taxonomy,omitempty"`
+	TaxonomyError       string        `json:"taxonomy_error,omitempty"`
+	Store               *StoreStats   `json:"store,omitempty"`
+	StoreError          string        `json:"store_error,omitempty"`
 }
 
 type TaxonomyInfo struct {
@@ -124,7 +125,9 @@ func collectStatus(ctx context.Context, explicitMode string, checkBackend bool) 
 	}
 	rawEndpoint := typesafe.ResolveRawEndpoint()
 	endpoint := "(invalid endpoint)"
-	if u, err := url.Parse(typesafe.NormalizeEndpoint(rawEndpoint)); err == nil && u.Host != "" && u.Opaque == "" {
+	if rawEndpoint == "" && typesafe.RequireDecisionEndpoint() {
+		endpoint = "(not configured)"
+	} else if u, err := url.Parse(typesafe.NormalizeEndpoint(rawEndpoint)); err == nil && u.Host != "" && u.Opaque == "" {
 		u.User = nil
 		u.RawQuery = ""
 		u.ForceQuery = false
@@ -133,7 +136,8 @@ func collectStatus(ctx context.Context, explicitMode string, checkBackend bool) 
 		endpoint = u.String()
 	}
 	model := typesafe.ResolveModel()
-	hasKey := typesafe.ResolveAPIKey() != ""
+	_, apiKey, decisionErr := typesafe.ResolveEndpointAndAPIKey()
+	hasKey := apiKey != ""
 
 	rep := StatusReport{
 		Mode:              mode,
@@ -145,6 +149,9 @@ func collectStatus(ctx context.Context, explicitMode string, checkBackend bool) 
 		BodyMaxChars:      config.BodyMaxChars(),
 		IncludeAuth:       config.IncludeAuth(),
 		Concurrency:       config.Concurrency(),
+	}
+	if decisionErr != nil {
+		rep.DecisionConfigError = decisionErr.Error()
 	}
 
 	if doc, err := app.LoadTaxonomy(); err != nil {
@@ -224,6 +231,9 @@ func cmdStatus(ctx context.Context, explicitMode string, args []string) error {
 		rep.Mode, rep.PackMode, rep.BodyMode, rep.BodyMaxChars, rep.IncludeAuth, rep.Concurrency)
 	fmt.Printf("decision endpoint=%s model=%s api_key_set=%v\n",
 		rep.DecisionEndpoint, rep.DecisionModel, rep.DecisionAPIKeySet)
+	if rep.DecisionConfigError != "" {
+		fmt.Printf("decision config error: %s\n", rep.DecisionConfigError)
+	}
 	if rep.Backend != nil {
 		fmt.Printf("backend ok: host=%s account=%s strategy=%s spam=%q\n",
 			rep.Backend.Backend, rep.Backend.Account, rep.Backend.Strategy, rep.Backend.SpamMailbox)

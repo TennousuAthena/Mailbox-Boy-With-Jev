@@ -23,7 +23,12 @@ import (
 )
 
 func TestCLIDumpRequestAndSafetySwitch(t *testing.T) {
+	eml, err := filepath.Abs(filepath.Join("..", "..", "testdata", "eml", "tuition_en.eml"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	tmp := t.TempDir()
+	t.Chdir(tmp)
 	t.Setenv("MAILBOXBOY_CONFIG_DIR", tmp)
 	t.Setenv("MAILBOXBOY_DATA_DIR", tmp)
 
@@ -34,7 +39,6 @@ func TestCLIDumpRequestAndSafetySwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	eml := filepath.Join("..", "..", "testdata", "eml", "tuition_en.eml")
 	old := os.Stdout
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -170,6 +174,7 @@ func TestCLIIMAPModeEndToEnd(t *testing.T) {
 
 	// 3. Configure isolated temp dirs + IMAP env vars.
 	tmp := t.TempDir()
+	t.Chdir(tmp)
 	t.Setenv("MAILBOXBOY_CONFIG_DIR", tmp)
 	t.Setenv("MAILBOXBOY_DATA_DIR", tmp)
 	t.Setenv("MAILBOXBOY_MODE", "imap")

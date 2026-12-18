@@ -250,3 +250,19 @@ func (mb *dryRunDaemonMailbox) AddedIDs(_ context.Context, cursor string) ([]str
 	}
 	return append([]string(nil), mb.ids...), mb.headCursor, nil
 }
+
+func TestCmdServeFailsFastWhenDecisionEndpointRequired(t *testing.T) {
+	t.Setenv("DECISION_ENDPOINT", "")
+	t.Setenv("STARTLUX_ENDPOINT", "")
+	t.Setenv("TYPESAFE_ENDPOINT", "")
+	t.Setenv("MAILBOXBOY_REQUIRE_DECISION_ENDPOINT", "true")
+	t.Setenv("MAILBOXBOY_MODE", "imap")
+
+	err := cmdServe(context.Background(), "", nil)
+	if err == nil {
+		t.Fatal("expected cmdServe to fail fast when required decision endpoint is unset")
+	}
+	if !strings.Contains(err.Error(), "DECISION_ENDPOINT") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}

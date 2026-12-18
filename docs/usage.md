@@ -168,13 +168,14 @@ Changing descriptions changes the **pack version**; already-classified messages 
 | Variable | Meaning |
 | --- | --- |
 | `DECISION_ENDPOINT` | Decision / System One endpoint URL (`/v1/systemone` or `/v1/decisions`; default `http://127.0.0.1:8000/v1/systemone`). Legacy `STARTLUX_ENDPOINT` / `TYPESAFE_ENDPOINT` aliases also work. |
-| `DECISION_API_KEY` | Optional Bearer token (required if your endpoint enforces auth). Legacy `STARTLUX_API_KEY` / `TYPESAFE_API_KEY` aliases also work. |
+| `DECISION_API_KEY` | Optional Bearer token (required if your endpoint enforces auth). Pair with `DECISION_ENDPOINT` (or pair legacy `STARTLUX_*` / `TYPESAFE_*` variables for the same server; see pairing rules below). |
 | `DECISION_MODEL` | Model ID to send (required on multi-model endpoints). Legacy `STARTLUX_MODEL` alias also works. |
 | `DECISION_THINK_MODE` | Optional think mode (`auto` \| `never` \| `always`). Legacy `STARTLUX_THINK_MODE` alias also works. |
 | `DECISION_GATE` | Optional confidence gate in `[0, 1]`. Legacy `STARTLUX_GATE` alias also works. |
 | `DECISION_THINK_BUDGET` | Optional max thought tokens. Legacy `STARTLUX_THINK_BUDGET` alias also works. |
 | `DECISION_MIX` | Optional readout mix in `[0, 1]`. Legacy `STARTLUX_MIX` alias also works. |
 | `DECISION_TIMEOUT` | HTTP timeout for decision calls (default `180s`). Legacy `STARTLUX_TIMEOUT` alias also works. |
+| `MAILBOXBOY_REQUIRE_DECISION_ENDPOINT` | Set `true` (used by `docker-compose.yml`) to require an explicit endpoint variable and fail fast instead of using `http://127.0.0.1:8000/v1/systemone`. |
 | `MAILBOXBOY_MODE` | `standalone` \| `imap` \| `auto` (default `auto`) |
 | `MAILBOXBOY_PACK_MODE` | `compact` (default, 5Q `choice` ~4× faster) \| `full` (13Q per-label `noul`) |
 | `MAILBOXBOY_CONCURRENCY` | Parallel classification workers in `sync` (default `8`) |
@@ -196,6 +197,14 @@ Changing descriptions changes the **pack version**; already-classified messages 
 | `IMAP_LABEL_MODE` | `auto` (default) \| `copy` \| `move` |
 | `IMAP_LABEL_PREFIX` | Optional folder prefix (e.g. `Labels/` or `MailboxBoy/`) |
 | `IMAP_IDLE` | `true` (default) \| `false` — enable real-time `IDLE` watcher in `serve` |
+
+### Endpoint & API Key Pairing Rules
+
+Always prefer explicit matching pairs (`DECISION_ENDPOINT` + `DECISION_API_KEY`, or legacy `STARTLUX_ENDPOINT` + `STARTLUX_API_KEY`, or `TYPESAFE_ENDPOINT` + `TYPESAFE_API_KEY`):
+
+- **Same server:** If `DECISION_ENDPOINT` is set without `DECISION_API_KEY`, a legacy key (`STARTLUX_API_KEY` or `TYPESAFE_API_KEY`) is reused only when the configuration establishes the same `scheme://host:port` (either via a matching legacy endpoint variable, or when `DECISION_ENDPOINT` targets the default `http://127.0.0.1:8000` origin).
+- **Different server:** A legacy key bound to a different endpoint host/port/scheme is never sent to `DECISION_ENDPOINT`.
+- **Ambiguous unbound/bare key:** If a non-default `DECISION_ENDPOINT` is set without `DECISION_API_KEY` while an unbound legacy key or bare `.env` key line (`TYPESAFE_API_KEY`) is present, MailboxBoy fails fast with an actionable error asking you to set `DECISION_API_KEY` (or unset the legacy key) rather than leaking the token or silently failing with HTTP 401.
 
 ## Review queue
 

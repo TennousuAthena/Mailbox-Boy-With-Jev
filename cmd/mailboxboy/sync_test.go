@@ -168,7 +168,11 @@ func startSyncTestClassifier(t *testing.T, beforeResponse func()) {
 	}))
 	t.Cleanup(srv.Close)
 	t.Setenv("DECISION_ENDPOINT", srv.URL)
+	t.Setenv("DECISION_API_KEY", "")
 	t.Setenv("STARTLUX_ENDPOINT", "")
+	t.Setenv("STARTLUX_API_KEY", "")
+	t.Setenv("TYPESAFE_ENDPOINT", "")
+	t.Setenv("TYPESAFE_API_KEY", "")
 	t.Setenv("MAILBOXBOY_PACK_MODE", "compact")
 }
 

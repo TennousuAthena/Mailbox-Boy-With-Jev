@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -71,7 +72,7 @@ func TestSystemOneRetryAndParse(t *testing.T) {
 
 func TestStartLuxLocalDefaultsAndControls(t *testing.T) {
 	t.Setenv("DECISION_ENDPOINT", "")
-	t.Setenv("DECISION_DEFAULT_ENDPOINT", "")
+	t.Setenv("MAILBOXBOY_REQUIRE_DECISION_ENDPOINT", "")
 	t.Setenv("STARTLUX_ENDPOINT", "")
 	t.Setenv("TYPESAFE_ENDPOINT", "")
 	t.Setenv("DECISION_API_KEY", "")
@@ -207,14 +208,15 @@ func TestResolveAPIKeyScopedToEndpointNamespace(t *testing.T) {
 	clearEnv := func(t *testing.T) {
 		t.Helper()
 		for _, k := range []string{
-			"DECISION_ENDPOINT", "STARTLUX_ENDPOINT", "TYPESAFE_ENDPOINT", "DECISION_DEFAULT_ENDPOINT",
+			"DECISION_ENDPOINT", "STARTLUX_ENDPOINT", "TYPESAFE_ENDPOINT",
 			"DECISION_API_KEY", "STARTLUX_API_KEY", "TYPESAFE_API_KEY",
+			"MAILBOXBOY_REQUIRE_DECISION_ENDPOINT",
 		} {
 			t.Setenv(k, "")
 		}
 	}
 
-	t.Run("DECISION_ENDPOINT does not send STARTLUX_API_KEY", func(t *testing.T) {
+	t.Run("different-server legacy key is not sent cross-host", func(t *testing.T) {
 		clearEnv(t)
 		var gotAuth string
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -232,14 +234,13 @@ func TestResolveAPIKeyScopedToEndpointNamespace(t *testing.T) {
 		t.Setenv("DECISION_ENDPOINT", srv.URL)
 		t.Setenv("STARTLUX_ENDPOINT", "https://legacy.example/v1/systemone")
 		t.Setenv("STARTLUX_API_KEY", "legacy-startlux-secret")
-		t.Setenv("TYPESAFE_API_KEY", "legacy-typesafe-secret")
 
 		c, err := NewClient()
 		if err != nil {
 			t.Fatalf("NewClient: %v", err)
 		}
 		if c.APIKey != "" {
-			t.Fatalf("expected empty APIKey for DECISION_ENDPOINT without DECISION_API_KEY, got %q", c.APIKey)
+			t.Fatalf("expected empty APIKey for DECISION_ENDPOINT with different-host STARTLUX_ENDPOINT, got %q", c.APIKey)
 		}
 		q, err := NoulQuestion("Is spam?", "yes", "no")
 		if err != nil {
@@ -264,52 +265,110 @@ func TestResolveAPIKeyScopedToEndpointNamespace(t *testing.T) {
 			t.Fatalf("SystemOne: %v", err)
 		}
 		if gotAuth != "" {
-			t.Fatalf("unexpected Authorization header sent across namespaces: %q", gotAuth)
+			t.Fatalf("unexpected Authorization header sent across hosts: %q", gotAuth)
 		}
 	})
 
-	t.Run("STARTLUX_ENDPOINT uses only STARTLUX_API_KEY", func(t *testing.T) {
+	t.Run("same-server legacy key is reused when origins match", func(t *testing.T) {
 		clearEnv(t)
-		t.Setenv("STARTLUX_ENDPOINT", "https://legacy.example/v1/systemone")
-		t.Setenv("DECISION_API_KEY", "other-decision-secret")
-		t.Setenv("TYPESAFE_API_KEY", "other-typesafe-secret")
-		if got := ResolveAPIKey(); got != "" {
-			t.Fatalf("expected empty key, got %q", got)
-		}
-		t.Setenv("STARTLUX_API_KEY", "matched-startlux-secret")
-		if got := ResolveAPIKey(); got != "matched-startlux-secret" {
-			t.Fatalf("got %q", got)
-		}
-	})
-
-	t.Run("DECISION_DEFAULT_ENDPOINT acts as fallback and preserves legacy key", func(t *testing.T) {
-		clearEnv(t)
-		t.Setenv("DECISION_DEFAULT_ENDPOINT", "http://host.docker.internal:8000/v1/systemone")
-		t.Setenv("STARTLUX_API_KEY", "host-local-secret")
+		t.Setenv("DECISION_ENDPOINT", "https://decision.example/v1/decisions")
+		t.Setenv("STARTLUX_ENDPOINT", "https://DECISION.EXAMPLE:443/v1/systemone")
+		t.Setenv("STARTLUX_API_KEY", "same-server-secret")
 
 		c, err := NewClient()
 		if err != nil {
 			t.Fatalf("NewClient: %v", err)
 		}
-		if c.Endpoint != "http://host.docker.internal:8000/v1/systemone" {
+		if c.Endpoint != "https://decision.example/v1/decisions" {
 			t.Fatalf("endpoint = %q", c.Endpoint)
 		}
-		if c.APIKey != "host-local-secret" {
-			t.Fatalf("api key = %q", c.APIKey)
+		if c.APIKey != "same-server-secret" {
+			t.Fatalf("api key = %q, want same-server-secret", c.APIKey)
 		}
 
-		// Explicit legacy endpoint overrides DECISION_DEFAULT_ENDPOINT.
-		t.Setenv("STARTLUX_ENDPOINT", "https://remote.example/v1/systemone")
-		if got := NormalizeEndpoint(ResolveRawEndpoint()); got != "https://remote.example/v1/systemone" {
-			t.Fatalf("explicit STARTLUX_ENDPOINT should override default, got %q", got)
+		// Scheme downgrade (https -> http) must not reuse the key.
+		t.Setenv("DECISION_ENDPOINT", "http://decision.example/v1/decisions")
+		c2, err := NewClient()
+		if err != nil {
+			t.Fatalf("NewClient downgrade: %v", err)
 		}
-		// Explicit DECISION_ENDPOINT overrides both.
-		t.Setenv("DECISION_ENDPOINT", "https://decision.example/v1/decisions")
-		if got := NormalizeEndpoint(ResolveRawEndpoint()); got != "https://decision.example/v1/decisions" {
-			t.Fatalf("explicit DECISION_ENDPOINT should override all, got %q", got)
+		if c2.APIKey != "" {
+			t.Fatalf("scheme downgrade should not reuse https key, got %q", c2.APIKey)
 		}
-		if got := ResolveAPIKey(); got != "" {
-			t.Fatalf("DECISION_ENDPOINT must not reuse STARTLUX_API_KEY, got %q", got)
+	})
+
+	t.Run("same-server default origin allows unbound legacy and bare keys", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("DECISION_ENDPOINT", "http://127.0.0.1:8000/v1/decisions")
+		t.Setenv("STARTLUX_API_KEY", "local-secret")
+
+		c, err := NewClient()
+		if err != nil {
+			t.Fatalf("NewClient: %v", err)
+		}
+		if c.APIKey != "local-secret" {
+			t.Fatalf("api key = %q, want local-secret", c.APIKey)
+		}
+
+		// Bare key stored in TYPESAFE_API_KEY by LoadDotEnv also works for default origin.
+		t.Setenv("STARTLUX_API_KEY", "")
+		t.Setenv("TYPESAFE_API_KEY", "sk-bare-local")
+		c2, err := NewClient()
+		if err != nil {
+			t.Fatalf("NewClient bare key: %v", err)
+		}
+		if c2.APIKey != "sk-bare-local" {
+			t.Fatalf("api key = %q, want sk-bare-local", c2.APIKey)
+		}
+	})
+
+	t.Run("ambiguous unbound legacy or bare key with remote endpoint returns actionable error", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			keyVar string
+			keyVal string
+		}{
+			{"unbound STARTLUX_API_KEY", "STARTLUX_API_KEY", "legacy-secret"},
+			{"bare TYPESAFE_API_KEY", "TYPESAFE_API_KEY", "sk-bare-secret"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				clearEnv(t)
+				t.Setenv("DECISION_ENDPOINT", "https://decision.example/v1/decisions")
+				t.Setenv(tc.keyVar, tc.keyVal)
+
+				_, err := NewClient()
+				if err == nil {
+					t.Fatalf("expected actionable error for %s with remote DECISION_ENDPOINT", tc.name)
+				}
+				if !strings.Contains(err.Error(), "DECISION_API_KEY") || !strings.Contains(err.Error(), tc.keyVar) {
+					t.Fatalf("error should guide migration, got: %v", err)
+				}
+				if strings.Contains(err.Error(), tc.keyVal) {
+					t.Fatalf("error must never leak secret value: %v", err)
+				}
+			})
+		}
+	})
+
+	t.Run("MAILBOXBOY_REQUIRE_DECISION_ENDPOINT fails fast when unset", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("MAILBOXBOY_REQUIRE_DECISION_ENDPOINT", "true")
+		t.Setenv("DECISION_API_KEY", "unused-secret")
+
+		if _, err := NewClient(); err == nil || !strings.Contains(err.Error(), "DECISION_ENDPOINT") {
+			t.Fatalf("expected missing DECISION_ENDPOINT error, got %v", err)
+		}
+
+		// Explicit STARTLUX_ENDPOINT satisfies the requirement for legacy Compose .env files.
+		t.Setenv("STARTLUX_ENDPOINT", "https://legacy.example/v1/systemone")
+		t.Setenv("DECISION_API_KEY", "")
+		t.Setenv("STARTLUX_API_KEY", "legacy-key")
+		c, err := NewClient()
+		if err != nil {
+			t.Fatalf("legacy STARTLUX_ENDPOINT should satisfy requirement: %v", err)
+		}
+		if c.Endpoint != "https://legacy.example/v1/systemone" || c.APIKey != "legacy-key" {
+			t.Fatalf("unexpected client: %+v", c)
 		}
 	})
 }

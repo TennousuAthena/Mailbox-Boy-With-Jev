@@ -326,7 +326,7 @@ func TestStatusRedactsDecisionEndpointCredentials(t *testing.T) {
 	t.Setenv("MAILBOXBOY_CONFIG_DIR", tmp)
 	t.Setenv("MAILBOXBOY_DATA_DIR", tmp)
 	t.Setenv("DECISION_ENDPOINT", "")
-	t.Setenv("DECISION_DEFAULT_ENDPOINT", "")
+	t.Setenv("MAILBOXBOY_REQUIRE_DECISION_ENDPOINT", "")
 	t.Setenv("DECISION_MODEL", "")
 	t.Setenv("DECISION_API_KEY", "")
 	t.Setenv("STARTLUX_ENDPOINT", "")
@@ -370,6 +370,25 @@ func TestStatusRedactsDecisionEndpointCredentials(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("ambiguous legacy key reports config error without leaking key", func(t *testing.T) {
+		t.Setenv("DECISION_ENDPOINT", "https://decision.example/v1/decisions")
+		t.Setenv("STARTLUX_API_KEY", "super-secret-legacy-token")
+		var out bytes.Buffer
+		if err := serveMCP(context.Background(), "imap", strings.NewReader(request), &out); err != nil {
+			t.Fatal(err)
+		}
+		var status StatusReport
+		if err := json.Unmarshal([]byte(extractMCPToolText(t, out.String())), &status); err != nil {
+			t.Fatal(err)
+		}
+		if status.DecisionAPIKeySet || status.DecisionConfigError == "" || !strings.Contains(status.DecisionConfigError, "DECISION_API_KEY") {
+			t.Fatalf("expected decision_config_error, got %+v", status)
+		}
+		if strings.Contains(out.String(), "super-secret-legacy-token") {
+			t.Fatal("status output leaked legacy token")
+		}
+	})
 }
 
 func TestMCPSyncPreflightEmptyFailedAndChangedCursor(t *testing.T) {

@@ -17,6 +17,7 @@ import (
 	"mailboxboy/internal/config"
 	"mailboxboy/internal/gmailx"
 	"mailboxboy/internal/mailbox"
+	"mailboxboy/internal/typesafe"
 )
 
 type serveOpts struct {
@@ -116,6 +117,9 @@ func cmdServe(ctx context.Context, explicitMode string, args []string) error {
 	}
 	opts, err := parseServeArgs(args)
 	if err != nil {
+		return err
+	}
+	if _, err := typesafe.NewClient(); err != nil {
 		return err
 	}
 	if err := config.EnsureDirs(); err != nil {

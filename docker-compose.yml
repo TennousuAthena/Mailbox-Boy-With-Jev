@@ -19,8 +19,9 @@ services:
       MAILBOXBOY_DATA_DIR: /data
       MAILBOXBOY_LISTEN: ":8080"
       MAILBOXBOY_POLL: "5s"
-      # Host-gateway fallback used only when no DECISION_ENDPOINT / STARTLUX_ENDPOINT / TYPESAFE_ENDPOINT is set in .env
-      DECISION_DEFAULT_ENDPOINT: "http://host.docker.internal:8000/v1/systemone"
+      # Require an explicit DECISION_ENDPOINT (or legacy STARTLUX_ENDPOINT / TYPESAFE_ENDPOINT) in .env
+      # so the container fails fast instead of sending mail to container loopback or an implicit HTTP host port.
+      MAILBOXBOY_REQUIRE_DECISION_ENDPOINT: "true"
       TZ: ${TZ:-UTC}
       # Mode: standalone (Gmail OAuth) | imap | auto (default auto)
       # MAILBOXBOY_MODE: imap
