@@ -981,114 +981,190 @@ func TestIMAPStripWithInboxFilterMatchesTrackedDuplicates(t *testing.T) {
 	}
 }
 
-func TestIMAPConditionalStripSymmetricManualAndAmbiguousFallback(t *testing.T) {
-	t.Run("manual remove label with tracked condition label", func(t *testing.T) {
-		env := startTestIMAP(t, true)
-		raw := sampleEML("man1@example.com", "bursar@university.edu", "Tuition", "Unique manual label test")
-		env.appendRaw(t, "INBOX", raw)
+func TestIMAPConditionalStripDoesNotDeleteMovedIdenticalDelivery(t *testing.T) {
+	env := startTestIMAP(t, true)
+	raw := sampleEML("dup-moved@example.com", "alerts@university.edu", "Identical", "Same body delivered twice")
+	uidA := env.appendRaw(t, "INBOX", raw)
+	uidB := env.appendRaw(t, "INBOX", raw)
 
-		ctx := context.Background()
-		c, err := New(ctx, config.IMAPConfig{
-			Host: env.addr, User: "tester@example.com", Pass: "secret-pass",
-			TLSMode: "insecure", Inbox: "INBOX", LabelMode: "auto",
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer c.Close()
-		if err := c.EnsureLabels(ctx, []string{"校园", config.ReviewLabel}); err != nil {
-			t.Fatal(err)
-		}
-		// Simulate external mail client manually copying the message into 校园 (untracked).
-		env.appendRaw(t, "校园", raw)
-		// MailboxBoy tracks 待复核 on the same delivery.
-		ids, _, err := c.ListRecentIDs(ctx, 10)
-		if err != nil || len(ids) != 1 {
-			t.Fatalf("ListRecentIDs = %v, %v", ids, err)
-		}
-		if err := c.Apply(ctx, ids[0], mailbox.ApplyRequest{AddLabels: []string{config.ReviewLabel}}); err != nil {
-			t.Fatal(err)
-		}
-
-		stripped, err := c.StripLabelWhere(ctx, "校园", config.ReviewLabel)
-		if err != nil || stripped != 1 {
-			t.Fatalf("stripped = %d, err = %v; want 1", stripped, err)
-		}
-		if n := env.countMessages(t, "校园"); n != 0 {
-			t.Fatalf("校园 count = %d, want 0", n)
-		}
+	ctx := context.Background()
+	c, err := New(ctx, config.IMAPConfig{
+		Host: env.addr, User: "tester@example.com", Pass: "secret-pass",
+		TLSMode: "insecure", Inbox: "INBOX", LabelMode: "auto",
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
 
-	t.Run("tracked remove label with manual condition label", func(t *testing.T) {
-		env := startTestIMAP(t, true)
-		raw := sampleEML("man2@example.com", "bursar@university.edu", "Tuition", "Unique manual condition test")
-		env.appendRaw(t, "INBOX", raw)
+	if err := c.EnsureLabels(ctx, []string{"Campus", "Review"}); err != nil {
+		t.Fatal(err)
+	}
+	ids, _, err := c.ListRecentIDs(ctx, 10)
+	if err != nil || len(ids) != 2 {
+		t.Fatalf("ListRecentIDs = %v, %v", ids, err)
+	}
+	// Apply Review to delivery A via MailboxBoy (tracked).
+	var idA string
+	for _, id := range ids {
+		if _, _, u, _ := ParseMessageID(id); u == uidA {
+			idA = id
+		}
+	}
+	if err := c.Apply(ctx, idA, mailbox.ApplyRequest{AddLabels: []string{"Review"}}); err != nil {
+		t.Fatal(err)
+	}
 
-		ctx := context.Background()
-		c, err := New(ctx, config.IMAPConfig{
-			Host: env.addr, User: "tester@example.com", Pass: "secret-pass",
-			TLSMode: "insecure", Inbox: "INBOX", LabelMode: "auto",
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer c.Close()
-		if err := c.EnsureLabels(ctx, []string{"校园", config.ReviewLabel}); err != nil {
-			t.Fatal(err)
-		}
-		ids, _, err := c.ListRecentIDs(ctx, 10)
-		if err != nil || len(ids) != 1 {
-			t.Fatalf("ListRecentIDs = %v, %v", ids, err)
-		}
-		if err := c.Apply(ctx, ids[0], mailbox.ApplyRequest{AddLabels: []string{"校园"}}); err != nil {
-			t.Fatal(err)
-		}
-		// Simulate external mail client manually copying the message into 待复核 (untracked).
-		env.appendRaw(t, config.ReviewLabel, raw)
+	// Simulate an external mail client moving delivery B out of INBOX into Campus (untracked).
+	ext, err := imapclient.DialInsecure(env.addr, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ext.Close()
+	if err := ext.Login("tester@example.com", "secret-pass").Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ext.Select("INBOX", nil).Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ext.Move(imap.UIDSetNum(uidB), "Campus").Wait(); err != nil {
+		t.Fatal(err)
+	}
 
-		stripped, err := c.StripLabelWhere(ctx, "校园", config.ReviewLabel)
-		if err != nil || stripped != 1 {
-			t.Fatalf("stripped = %d, err = %v; want 1", stripped, err)
-		}
-		if n := env.countMessages(t, "校园"); n != 0 {
-			t.Fatalf("校园 count = %d, want 0", n)
-		}
+	// INBOX holds A, Review holds tracked A, Campus holds untracked moved B.
+	// Conditional strip `Campus --if Review` MUST leave moved delivery B untouched.
+	stripped, err := c.StripLabelWhere(ctx, "Campus", "Review")
+	if err != nil {
+		t.Fatalf("StripLabelWhere error = %v", err)
+	}
+	if stripped != 0 {
+		t.Fatalf("stripped = %d, want 0 (must not delete moved delivery B)", stripped)
+	}
+	if n := env.countMessages(t, "Campus"); n != 1 {
+		t.Fatalf("Campus count = %d, want 1 (moved delivery B must survive)", n)
+	}
+}
+
+func TestIMAPStripPrefixedInboxLabelNotShadowed(t *testing.T) {
+	env := startTestIMAP(t, true)
+	raw := sampleEML("pref1@example.com", "boss@example.com", "Work Update", "Prefixed label test")
+	env.appendRaw(t, "INBOX", raw)
+
+	ctx := context.Background()
+	c, err := New(ctx, config.IMAPConfig{
+		Host: env.addr, User: "tester@example.com", Pass: "secret-pass",
+		TLSMode: "insecure", Inbox: "INBOX", LabelMode: "auto", LabelPrefix: "Labels/",
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
 
-	t.Run("competing duplicate in INBOX blocks manual fallback", func(t *testing.T) {
-		env := startTestIMAP(t, true)
-		raw := "From: alerts@university.edu\r\nTo: tester@example.com\r\nSubject: Dup\r\nContent-Type: text/plain\r\n\r\nCompeting duplicate body.\r\n"
-		env.appendRaw(t, "INBOX", raw)
-		env.appendRaw(t, "INBOX", raw)
+	if err := c.EnsureLabels(ctx, []string{"INBOX", "Work"}); err != nil {
+		t.Fatal(err)
+	}
+	ids, _, err := c.ListRecentIDs(ctx, 10)
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("ListRecentIDs = %v, %v", ids, err)
+	}
+	// Apply Work (Labels/Work) only; do NOT apply Labels/INBOX.
+	if err := c.Apply(ctx, ids[0], mailbox.ApplyRequest{AddLabels: []string{"Work"}}); err != nil {
+		t.Fatal(err)
+	}
 
-		ctx := context.Background()
-		c, err := New(ctx, config.IMAPConfig{
-			Host: env.addr, User: "tester@example.com", Pass: "secret-pass",
-			TLSMode: "insecure", Inbox: "INBOX", LabelMode: "auto",
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer c.Close()
-		if err := c.EnsureLabels(ctx, []string{"校园", config.ReviewLabel}); err != nil {
-			t.Fatal(err)
-		}
-		// Manual untracked copy in 校园, tracked 待复核 on only one of the two INBOX deliveries.
-		env.appendRaw(t, "校园", raw)
-		ids, _, err := c.ListRecentIDs(ctx, 10)
-		if err != nil || len(ids) != 2 {
-			t.Fatalf("ListRecentIDs = %v, %v", ids, err)
-		}
-		if err := c.Apply(ctx, ids[0], mailbox.ApplyRequest{AddLabels: []string{config.ReviewLabel}}); err != nil {
-			t.Fatal(err)
-		}
+	// `--if INBOX` must resolve to existing `Labels/INBOX` (which is empty), NOT source INBOX.
+	stripped, err := c.StripLabelWhere(ctx, "Work", "INBOX")
+	if err != nil {
+		t.Fatalf("StripLabelWhere(Work, INBOX) err = %v", err)
+	}
+	if stripped != 0 {
+		t.Fatalf("stripped = %d, want 0 (Labels/INBOX is empty)", stripped)
+	}
+	if n := env.countMessages(t, "Labels/Work"); n != 1 {
+		t.Fatalf("Labels/Work count = %d, want 1", n)
+	}
 
-		stripped, err := c.StripLabelWhere(ctx, "校园", config.ReviewLabel)
-		if err != nil || stripped != 0 {
-			t.Fatalf("stripped = %d, err = %v; want 0 (ambiguous competing delivery in INBOX)", stripped, err)
-		}
-		if n := env.countMessages(t, "校园"); n != 1 {
-			t.Fatalf("校园 count = %d, want 1", n)
-		}
+	// Apply Labels/INBOX and strip `INBOX` directly -> must strip Labels/INBOX without error.
+	if err := c.Apply(ctx, ids[0], mailbox.ApplyRequest{AddLabels: []string{"INBOX"}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := env.countMessages(t, "Labels/INBOX"); n != 1 {
+		t.Fatalf("Labels/INBOX count = %d, want 1", n)
+	}
+	stripped, err = c.StripLabelWhere(ctx, "INBOX", "")
+	if err != nil || stripped != 1 {
+		t.Fatalf("StripLabelWhere(INBOX) = %d, %v; want 1, nil", stripped, err)
+	}
+	if n := env.countMessages(t, "Labels/INBOX"); n != 0 {
+		t.Fatalf("Labels/INBOX count after strip = %d, want 0", n)
+	}
+	if n := env.countMessages(t, "INBOX"); n != 1 {
+		t.Fatalf("source INBOX count = %d, want 1", n)
+	}
+}
+
+func TestIMAPStripMoveModeDoesNotDuplicateReturnedInboxOriginal(t *testing.T) {
+	env := startTestIMAP(t, true)
+	raw := sampleEML("ret1@example.com", "alerts@university.edu", "Returned Mail", "Archived and moved back")
+	origUID := env.appendRaw(t, "INBOX", raw)
+
+	ctx := context.Background()
+	c, err := New(ctx, config.IMAPConfig{
+		Host: env.addr, User: "tester@example.com", Pass: "secret-pass",
+		TLSMode: "insecure", Inbox: "INBOX", LabelMode: "move",
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	if err := c.EnsureLabels(ctx, []string{config.ReviewLabel, "Archive"}); err != nil {
+		t.Fatal(err)
+	}
+	ids, _, err := c.ListRecentIDs(ctx, 10)
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("ListRecentIDs = %v, %v", ids, err)
+	}
+	// In move mode, Review label copies while preserving original in INBOX (tracked with origUID).
+	if err := c.Apply(ctx, ids[0], mailbox.ApplyRequest{AddLabels: []string{config.ReviewLabel}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// External client moves original from INBOX -> Archive -> back to INBOX (assigning a new UID).
+	ext, err := imapclient.DialInsecure(env.addr, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ext.Close()
+	if err := ext.Login("tester@example.com", "secret-pass").Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ext.Select("INBOX", nil).Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ext.Move(imap.UIDSetNum(origUID), "Archive").Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ext.Select("Archive", nil).Wait(); err != nil {
+		t.Fatal(err)
+	}
+	archData, err := ext.UIDSearch(&imap.SearchCriteria{}, nil).Wait()
+	if err != nil || len(archData.AllUIDs()) != 1 {
+		t.Fatalf("archive search = %v, %v", archData, err)
+	}
+	if _, err := ext.Move(imap.UIDSetNum(archData.AllUIDs()...), "INBOX").Wait(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Stripping 待复核 must NOT duplicate the message in INBOX and must NOT expunge ambiguously.
+	stripped, err := c.StripLabelWhere(ctx, config.ReviewLabel, "")
+	if err == nil || stripped != 0 {
+		t.Fatalf("StripLabelWhere = %d, %v; want 0 and ambiguity error", stripped, err)
+	}
+	if n := env.countMessages(t, "INBOX"); n != 1 {
+		t.Fatalf("INBOX count = %d, want 1 (must not duplicate returned original)", n)
+	}
+	if n := env.countMessages(t, config.ReviewLabel); n != 1 {
+		t.Fatalf("待复核 count = %d, want 1 (must remain intact on ambiguity)", n)
+	}
 }

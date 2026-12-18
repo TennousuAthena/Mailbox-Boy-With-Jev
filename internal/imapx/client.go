@@ -1675,21 +1675,17 @@ func (c *Client) StripLabelWhere(ctx context.Context, removeName, amongName stri
 		if err := c.refreshMailboxesLocked(); err != nil {
 			return err
 		}
-		if strings.EqualFold(removeName, c.cfg.Inbox) {
+		removeBox := c.formatLabelMailboxLocked(removeName)
+		if strings.EqualFold(removeBox, c.cfg.Inbox) {
 			return fmt.Errorf("cannot strip the source INBOX as a label")
 		}
-		removeBox := c.formatLabelMailboxLocked(removeName)
 		amongBox := c.formatLabelMailboxLocked(amongName)
-		if strings.EqualFold(amongName, c.cfg.Inbox) {
+		if !c.mailboxExistsLocked(amongBox) && strings.EqualFold(amongName, c.cfg.Inbox) {
 			amongBox = c.cfg.Inbox
 		}
 		if !c.mailboxExistsLocked(removeBox) || !c.mailboxExistsLocked(amongBox) {
 			removed = 0
 			return nil
-		}
-
-		if strings.EqualFold(removeBox, c.cfg.Inbox) {
-			return fmt.Errorf("cannot strip the source INBOX as a label")
 		}
 
 		var all imap.UIDSet
@@ -1707,14 +1703,12 @@ func (c *Client) StripLabelWhere(ctx context.Context, removeName, amongName stri
 		amongIsInbox := filterAmong && strings.EqualFold(amongBox, c.cfg.Inbox)
 
 		var (
-			inboxDigestCount    = make(map[[sha256.Size]byte]int)
-			inboxLiveKeys       = make(map[CopyRefKey]bool)
-			amongSourceKeys     = make(map[CopyRefKey]bool)
-			amongDigestCount    = make(map[[sha256.Size]byte]int)
-			amongUntrackedCount = make(map[[sha256.Size]byte]int)
+			inboxDigestCount = make(map[[sha256.Size]byte]int)
+			inboxLiveDigests = make(map[CopyRefKey][sha256.Size]byte)
+			amongSourceKeys  = make(map[CopyRefKey]bool)
 		)
 
-		if !c.isGmail || filterAmong {
+		if !c.isGmail || amongIsInbox {
 			selInbox, inboxIDs, err := readFolder(c.cfg.Inbox)
 			if err != nil {
 				return err
@@ -1724,18 +1718,19 @@ func (c *Client) StripLabelWhere(ctx context.Context, removeName, amongName stri
 					continue
 				}
 				inboxDigestCount[id.digest]++
-				inboxLiveKeys[CopyRefKey{SrcValidity: selInbox.UIDValidity, SrcUID: uint32(uid)}] = true
+				inboxLiveDigests[CopyRefKey{SrcValidity: selInbox.UIDValidity, SrcUID: uint32(uid)}] = id.digest
 			}
 		}
 
 		if filterAmong {
 			if amongIsInbox {
-				if len(inboxLiveKeys) == 0 {
+				if len(inboxLiveDigests) == 0 {
 					removed = 0
 					return nil
 				}
-				amongSourceKeys = inboxLiveKeys
-				amongDigestCount = inboxDigestCount
+				for k := range inboxLiveDigests {
+					amongSourceKeys[k] = true
+				}
 			} else {
 				selAmong, amongIDs, err := readFolder(amongBox)
 				if err != nil {
@@ -1755,22 +1750,13 @@ func (c *Client) StripLabelWhere(ctx context.Context, removeName, amongName stri
 						amongOwnerByUID[imap.UID(r.UID)] = srcKey
 					}
 				}
-				liveAmong := 0
 				for uid, id := range amongIDs {
 					if id.deleted {
 						continue
 					}
-					liveAmong++
-					amongDigestCount[id.digest]++
 					if srcKey, tracked := amongOwnerByUID[uid]; tracked {
 						amongSourceKeys[srcKey] = true
-					} else {
-						amongUntrackedCount[id.digest]++
 					}
-				}
-				if liveAmong == 0 {
-					removed = 0
-					return nil
 				}
 			}
 		}
@@ -1783,6 +1769,13 @@ func (c *Client) StripLabelWhere(ctx context.Context, removeName, amongName stri
 		if err != nil {
 			return err
 		}
+		if len(ids) == 0 {
+			removed = 0
+			return nil
+		}
+		if c.effectiveStrategyLocked() != "move" && !c.caps.Has(imap.CapUIDPlus) && !c.caps.Has(imap.CapIMAP4rev2) {
+			return fmt.Errorf("IMAP label removal unsupported: targeted expunge requires UIDPLUS or IMAP4rev2")
+		}
 		removeRefs, err := c.copyRefs.ListFolderCopyRefs(c.messageScope, removeBox)
 		if err != nil {
 			return err
@@ -1793,47 +1786,38 @@ func (c *Client) StripLabelWhere(ctx context.Context, removeName, amongName stri
 				removeOwnerByUID[imap.UID(r.UID)] = srcKey
 			}
 		}
-		removeDigestCount := make(map[[sha256.Size]byte]int, len(ids))
-		for _, id := range ids {
-			removeDigestCount[id.digest]++
-		}
 
 		var copies, originals []imap.UID
 		for uid, id := range ids {
 			srcKey, tracked := removeOwnerByUID[uid]
-			if filterAmong {
-				matched := false
-				if tracked {
-					if amongSourceKeys[srcKey] {
-						matched = true
-					} else if amongUntrackedCount[id.digest] == 1 && amongDigestCount[id.digest] == 1 &&
-						removeDigestCount[id.digest] == 1 && inboxDigestCount[id.digest] <= 1 {
-						matched = true
-					}
-				} else if removeDigestCount[id.digest] == 1 && amongDigestCount[id.digest] == 1 &&
-					inboxDigestCount[id.digest] <= 1 {
-					matched = true
-				}
-				if !matched {
+			if filterAmong && (!tracked || !amongSourceKeys[srcKey]) {
+				continue
+			}
+			if c.isGmail {
+				copies = append(copies, uid)
+				continue
+			}
+			if tracked {
+				if inboxDigest, alive := inboxLiveDigests[srcKey]; alive && inboxDigest == id.digest {
+					copies = append(copies, uid)
 					continue
 				}
-			}
-			hasInboxCopy := c.isGmail
-			if !hasInboxCopy {
-				if tracked {
-					hasInboxCopy = inboxLiveKeys[srcKey]
-				} else {
-					hasInboxCopy = inboxDigestCount[id.digest] > 0
+				if inboxDigestCount[id.digest] > 0 {
+					return fmt.Errorf("cannot strip label %q: tracked source UID is missing from INBOX while an identical message exists under a different UID", removeName)
 				}
-			}
-			if hasInboxCopy {
-				copies = append(copies, uid)
-			} else {
 				if id.deleted {
 					return fmt.Errorf("cannot restore label %q message to INBOX: source is marked deleted", removeName)
 				}
 				originals = append(originals, uid)
+				continue
 			}
+			if inboxDigestCount[id.digest] > 0 {
+				return fmt.Errorf("cannot strip label %q: untracked message lacks verified INBOX provenance", removeName)
+			}
+			if id.deleted {
+				return fmt.Errorf("cannot restore label %q message to INBOX: source is marked deleted", removeName)
+			}
+			originals = append(originals, uid)
 		}
 		if len(originals) > 0 && c.effectiveStrategyLocked() != "move" {
 			return fmt.Errorf("cannot strip label %q: some messages have no verified copy in INBOX", removeName)
