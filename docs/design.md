@@ -1,6 +1,6 @@
 # Design
 
-MailboxBoy is an **agent-first personal mail classifier** written in Go. Any **Decision / System One** (`/v1/decisions` or `/v1/systemone`) compatible endpoint evaluates calibrated safety and category probabilities from a schema-validated JSON state; deterministic Go policy owns thresholds, owner vetoes, review routing, and mailbox writes.
+Mailbox-Labeler is an **agent-first personal mail classifier** written in Go. Any **Decision / System One** (`/v1/decisions` or `/v1/systemone`) compatible endpoint evaluates calibrated safety and category probabilities from a schema-validated JSON state; deterministic Go policy owns thresholds, owner vetoes, review routing, and mailbox writes.
 
 ## Goals
 
@@ -9,7 +9,7 @@ MailboxBoy is an **agent-first personal mail classifier** written in Go. Any **D
 - Keep the taxonomy in YAML so humans or AI agents can tune labels without touching code
 - Extract email authentication & delivery signals (`SPF`/`DKIM`/`DMARC`, alignment, ESP, forwarding, link domains) and clean HTML DOM text to eliminate phishing false positives
 - Work with **any Decision / System One API** (`/v1/decisions` or `/v1/systemone`), whether self-hosted locally (so mail never leaves your machine) or hosted remotely
-- Expose both a **built-in MCP stdio server (`mailboxboy mcp`)** and **`--json` CLI** for seamless AI agent operation
+- Expose both a **built-in MCP stdio server (`mailbox-labeler mcp`)** and **`--json` CLI** for seamless AI agent operation
 - Never commit credentials, tokens, or personal mailbox data
 
 ## Non-Goals
@@ -22,7 +22,7 @@ MailboxBoy is an **agent-first personal mail classifier** written in Go. Any **D
 
 ```mermaid
 flowchart TD
-  agent["AI Agent / MCP Client / Skill"] -->|stdio JSON-RPC or --json CLI| cli["cmd/mailboxboy (CLI + MCP + serve)"]
+  agent["AI Agent / MCP Client / Skill"] -->|stdio JSON-RPC or --json CLI| cli["cmd/mailbox-labeler (CLI + MCP + serve)"]
   inbox["Mailbox (IMAP or Gmail API)"] -->|BODY.PEEK / FetchBatch| parse["mail.ParseEML (charset + HTML DOM + email.auth)"]
   parse --> build["classify.BuildRequest (compact 5Q choice / full 13Q noul)"]
   yaml["taxonomy.yaml"] --> pack["Pack version hash"]
@@ -38,7 +38,7 @@ flowchart TD
 
 | Package | Role |
 | --- | --- |
-| `cmd/mailboxboy` | CLI (`auth`, `status`, `labels`, `safety`, `classify`, `sync`, `review`, `eval`, `serve`, `mcp`) |
+| `cmd/mailbox-labeler` | CLI (`auth`, `status`, `labels`, `safety`, `classify`, `sync`, `review`, `eval`, `serve`, `mcp`) |
 | `internal/mailbox` | Provider-agnostic `Client`, `BatchFetcher`, `BatchApplier`, `PushWatcher`, `IdleWatcher` interfaces |
 | `internal/imapx` | IMAP backend: TLS/STARTTLS, RFC 2971 `ID`, `X-GM-EXT-1` multi-label, `UIDVALIDITY:UID` sync, `\Junk` auto-discovery, `FetchBatch`/`ApplyBatch`, `IDLE` |
 | `internal/gmailx` | Standalone Gmail API backend: Desktop OAuth, `history.list`, labels, Pub/Sub push, `users.watch` |
@@ -71,23 +71,23 @@ Evaluated **before** life categories:
 3. Gray zone (`gray_min ≤ noul < threshold`) → `待复核`, then continue evaluating life labels.
 4. No life label fired (and `choice.category` did not confidently select `other`) → `待复核`.
 
-Safety rules and spam-dump flags can be toggled via CLI (`mailboxboy safety spam|fraud [dump] on|off`) or MCP (`mailbox_labels_manage`).
+Safety rules and spam-dump flags can be toggled via CLI (`mailbox-labeler safety spam|fraud [dump] on|off`) or MCP (`mailbox_labels_manage`).
 
 ## 3-Stage IMAP Batch Pipeline
 
 When syncing multiple messages in IMAP mode, `sync` runs a 3-stage streaming pipeline:
 
 1. **Batch Fetcher** — Prefetches 16 messages per `UID FETCH <set> BODY.PEEK[]` round-trip (reusing selected mailbox state).
-2. **Parallel Classifiers** — `MAILBOXBOY_CONCURRENCY` (default `8`) workers stream requests continuously to the decision endpoint with zero chunk-barrier stalls.
+2. **Parallel Classifiers** — `MAILBOX_LABELER_CONCURRENCY` (default `8`) workers stream requests continuously to the decision endpoint with zero chunk-barrier stalls.
 3. **Batch Applier & Persister** — Groups label writes into one `UID COPY <uidSet> <label>` per label on Gmail IMAP and checkpoints immediately to SQLite for clean resumability.
 
 ## Pack Version & Resumability
 
 `Document.PackVersion()` hashes `safety + labels + owner` (first 8 bytes of SHA-256 hex). `EffectivePackVersion()` appends `:compact` in compact mode. SQLite skips any message already stored under the same effective pack version, so large backfills (`--since 60d`) resume instantly after interruption and taxonomy edits cleanly reclassify affected mail.
 
-## MCP Server (`mailboxboy mcp`)
+## MCP Server (`mailbox-labeler mcp`)
 
-MailboxBoy embeds a zero-dependency JSON-RPC 2.0 MCP server over stdio (`stdin`/`stdout`, logs on `stderr`) exposing 7 tools (`mailbox_status`, `mailbox_labels_list`, `mailbox_labels_manage`, `mailbox_sync`, `mailbox_classify`, `mailbox_review_list`, `mailbox_review_resolve`). See [docs/agent.md](agent.md) and [skills/mailboxboy/references/mcp-tools.md](../skills/mailboxboy/references/mcp-tools.md).
+Mailbox-Labeler embeds a zero-dependency JSON-RPC 2.0 MCP server over stdio (`stdin`/`stdout`, logs on `stderr`) exposing 7 tools (`mailbox_status`, `mailbox_labels_list`, `mailbox_labels_manage`, `mailbox_sync`, `mailbox_classify`, `mailbox_review_list`, `mailbox_review_resolve`). See [docs/agent.md](agent.md) and [skills/mailbox-labeler/references/mcp-tools.md](../skills/mailbox-labeler/references/mcp-tools.md).
 
 ## Privacy & Secret Hygiene
 

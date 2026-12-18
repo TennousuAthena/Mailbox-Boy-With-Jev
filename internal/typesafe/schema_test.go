@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"mailboxboy/internal/typesafe"
-	"mailboxboy/schemas"
+	"mailbox-labeler/internal/typesafe"
+	"mailbox-labeler/schemas"
 )
 
 func TestExampleRequestsMatchSchema(t *testing.T) {

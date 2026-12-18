@@ -13,14 +13,14 @@ import (
 	"sync"
 	"time"
 
-	"mailboxboy/internal/app"
-	"mailboxboy/internal/classify"
-	"mailboxboy/internal/config"
-	"mailboxboy/internal/gmailx"
-	"mailboxboy/internal/mailbox"
-	"mailboxboy/internal/policy"
-	"mailboxboy/internal/store"
-	"mailboxboy/internal/typesafe"
+	"mailbox-labeler/internal/app"
+	"mailbox-labeler/internal/classify"
+	"mailbox-labeler/internal/config"
+	"mailbox-labeler/internal/gmailx"
+	"mailbox-labeler/internal/mailbox"
+	"mailbox-labeler/internal/policy"
+	"mailbox-labeler/internal/store"
+	"mailbox-labeler/internal/typesafe"
 )
 
 func cmdAuth(ctx context.Context, explicitMode string, args []string) error {
@@ -51,7 +51,7 @@ func cmdAuth(ctx context.Context, explicitMode string, args []string) error {
 	}
 	oauthCfg, err := gmailx.LoadOAuthConfig(config.CredentialsPath())
 	if err != nil {
-		return fmt.Errorf("%w\nPlace a Desktop OAuth client JSON at %s\nTip: use Google Cloud Personal Mode (https://console.cloud.google.com/auth/overview/personal?apis=ws&clientType=desktop), or switch to IMAP mode with MAILBOXBOY_MODE=imap + IMAP_HOST/IMAP_USER/IMAP_PASS", err, config.CredentialsPath())
+		return fmt.Errorf("%w\nPlace a Desktop OAuth client JSON at %s\nTip: use Google Cloud Personal Mode (https://console.cloud.google.com/auth/overview/personal?apis=ws&clientType=desktop), or switch to IMAP mode with MAILBOX_LABELER_MODE=imap + IMAP_HOST/IMAP_USER/IMAP_PASS", err, config.CredentialsPath())
 	}
 	tok, err := gmailx.AuthFromWeb(ctx, oauthCfg)
 	if err != nil {

@@ -3,8 +3,8 @@ package taxonomy_test
 import (
 	"testing"
 
-	"mailboxboy/configs"
-	"mailboxboy/internal/taxonomy"
+	"mailbox-labeler/configs"
+	"mailbox-labeler/internal/taxonomy"
 )
 
 func TestParseDefault(t *testing.T) {

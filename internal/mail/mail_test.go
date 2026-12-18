@@ -10,7 +10,7 @@ import (
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/encoding/traditionalchinese"
 
-	"mailboxboy/internal/mail"
+	"mailbox-labeler/internal/mail"
 )
 
 func TestParseChineseEML(t *testing.T) {

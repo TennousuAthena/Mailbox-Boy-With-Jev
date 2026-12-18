@@ -1,6 +1,6 @@
 <div align="center">
 
-# 📬 MailboxBoy
+# 📬 Mailbox-Labeler
 
 **面向 AI Agent 的个人邮件分类与整理引擎**
 
@@ -9,8 +9,8 @@
 [English](README.md) | **简体中文**
 
 [![Go](https://img.shields.io/badge/Go-1.24+-00ADD8?logo=go&logoColor=white)](go.mod)
-[![MCP](https://img.shields.io/badge/MCP-Stdio%20Server-6E56CF)](skills/mailboxboy/references/mcp-tools.md)
-[![Agent Skill](https://img.shields.io/badge/Agent-Skill%20Ready-10B981)](skills/mailboxboy/SKILL.md)
+[![MCP](https://img.shields.io/badge/MCP-Stdio%20Server-6E56CF)](skills/mailbox-labeler/references/mcp-tools.md)
+[![Agent Skill](https://img.shields.io/badge/Agent-Skill%20Ready-10B981)](skills/mailbox-labeler/SKILL.md)
 [![Decision / System One](https://img.shields.io/badge/API-Decision%20%2F%20System%20One-F59E0B)](#核心特性)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -18,12 +18,12 @@
 
 ---
 
-**MailboxBoy** 从设计之初就面向 **AI Agent 调用**（通过内置 **MCP 服务** 或可安装的 **Agent Skill**），而不是让人手动折腾 YAML、OAuth 和命令行。它对接**任意兼容 Decision / System One 协议的决策接口**（`/v1/decisions` 或 `/v1/systemone`，自建或远端均可）对中英文混合邮件进行安全与生活类别打分，再由确定性的 Go 策略层执行阈值判断、反诈骗鉴权校验、待复核路由和邮箱标签写入。
+**Mailbox-Labeler** 从设计之初就面向 **AI Agent 调用**（通过内置 **MCP 服务** 或可安装的 **Agent Skill**），而不是让人手动折腾 YAML、OAuth 和命令行。它对接**任意兼容 Decision / System One 协议的决策接口**（`/v1/decisions` 或 `/v1/systemone`，自建或远端均可）对中英文混合邮件进行安全与生活类别打分，再由确定性的 Go 策略层执行阈值判断、反诈骗鉴权校验、待复核路由和邮箱标签写入。
 
 - **兼容任意 Decision / System One 接口：** 适配任何实现结构化 Decision（`/v1/decisions`）或 System One（`/v1/systemone`）协议（`noul` / `choice` / `score`）的服务端，部署方式与底层推理框架完全由用户自行选择。
 - **绝不发信、绝不删信、不改未读状态：** 无任何发信/删信接口；IMAP 拉取全程使用 `BODY.PEEK[]`，未读邮件保持未读。
 - **不挑邮箱服务商、告别繁琐 OAuth：** 支持通用 **IMAP**（仅需应用专用密码 / 授权码，兼容 Gmail、QQ、163/126、iCloud、Fastmail、Proton Bridge 及自建邮局），同时保留 **Gmail API OAuth (`standalone`)** 模式。
-- **原生 Agent 生态：** 内置零依赖 **MCP stdio 服务（`mailboxboy mcp`）**、结构化 **`--json` CLI**、可打包安装的 **[`skills/mailboxboy/SKILL.md`](skills/mailboxboy/SKILL.md)**，以及专门写给 Agent 的 **[操作手册（`docs/agent.md`）](docs/agent.md)**。
+- **原生 Agent 生态：** 内置零依赖 **MCP stdio 服务（`mailbox-labeler mcp`）**、结构化 **`--json` CLI**、可打包安装的 **[`skills/mailbox-labeler/SKILL.md`](skills/mailbox-labeler/SKILL.md)**，以及专门写给 Agent 的 **[操作手册（`docs/agent.md`）](docs/agent.md)**。
 
 ---
 
@@ -32,13 +32,13 @@
 将下面这段提示词直接发给你的 AI Agent（Claude Code、Codex、Cursor、Antigravity、OpenCode 等），它会自动完成编译、决策接口配置、安全初始化、演练（dry-run）与 MCP 接入：
 
 ```text
-请帮我部署并配置 MailboxBoy（仓库：https://github.com/TennousuAthena/Mailbox-Boy-With-Jev，或直接使用当前本地目录），严格按照仓库内的 docs/agent.md 和 skills/mailboxboy/SKILL.md 执行：
+请帮我部署并配置 Mailbox-Labeler（仓库：https://github.com/TennousuAthena/Mailbox-Labeler，或直接使用当前本地目录），严格按照仓库内的 docs/agent.md 和 skills/mailbox-labeler/SKILL.md 执行：
 
 1. 编译二进制（`make build`）并运行 `make test` 确认测试全部通过。
 2. 向我确认可用的 Decision / System One 接口地址（支持 `/v1/systemone` 或 `/v1/decisions`）、模型 ID 及是否需要 API Key，并验证接口连通性。
 3. 询问我使用 IMAP 模式（推荐：仅需应用专用密码/授权码，支持 Gmail/QQ/163/iCloud/Fastmail）还是 standalone（Google OAuth），并引导我把凭据安全写入 `.env`——严禁在终端日志或聊天中打印、泄露或提交任何密码、Token 和密钥。
-4. 初始化 `taxonomy.yaml`，先开启安全“仅打标”模式（`mailboxboy safety spam dump off` 与 `mailboxboy safety fraud dump off`），确保不会自动移入垃圾箱。
-5. 运行 `./bin/mailboxboy status --json` 确认连通性，再对最近 20 封邮件执行演练（`./bin/mailboxboy sync --max 20 --json`，不加 `--apply`），把分类汇总表展示给我审核；经我确认后再执行 `--apply` 写标签或注册 `mailboxboy mcp`。
+4. 初始化 `taxonomy.yaml`，先开启安全“仅打标”模式（`mailbox-labeler safety spam dump off` 与 `mailbox-labeler safety fraud dump off`），确保不会自动移入垃圾箱。
+5. 运行 `./bin/mailbox-labeler status --json` 确认连通性，再对最近 20 封邮件执行演练（`./bin/mailbox-labeler sync --max 20 --json`，不加 `--apply`），把分类汇总表展示给我审核；经我确认后再执行 `--apply` 写标签或注册 `mailbox-labeler mcp`。
 ```
 
 ---
@@ -47,31 +47,31 @@
 
 ### 方式一：安装为 Agent Skill
 
-本仓库已按标准结构打包好 Skill：[`skills/mailboxboy/SKILL.md`](skills/mailboxboy/SKILL.md)（附 MCP 工具文档 [`skills/mailboxboy/references/mcp-tools.md`](skills/mailboxboy/references/mcp-tools.md)）：
+本仓库已按标准结构打包好 Skill：[`skills/mailbox-labeler/SKILL.md`](skills/mailbox-labeler/SKILL.md)（附 MCP 工具文档 [`skills/mailbox-labeler/references/mcp-tools.md`](skills/mailbox-labeler/references/mcp-tools.md)）：
 
 ```bash
 # 通过 skills CLI 一键安装
-npx skills add TennousuAthena/Mailbox-Boy-With-Jev
+npx skills add TennousuAthena/Mailbox-Labeler
 
-# 或将 skills/mailboxboy 复制/软链到你的 Agent Skills 目录
+# 或将 skills/mailbox-labeler 复制/软链到你的 Agent Skills 目录
 ```
 
-### 方式二：接入内置 MCP 服务（`mailboxboy mcp`）
+### 方式二：接入内置 MCP 服务（`mailbox-labeler mcp`）
 
 编译二进制（`make build`）后，在 Claude Desktop、Cursor、Claude Code、Codex 或任意 MCP 客户端中添加配置：
 
 ```json
 {
   "mcpServers": {
-    "mailboxboy": {
-      "command": "/绝对路径/Mailbox-Boy-With-Jev/bin/mailboxboy",
+    "mailbox-labeler": {
+      "command": "/绝对路径/Mailbox-Labeler/bin/mailbox-labeler",
       "args": ["mcp"]
     }
   }
 }
 ```
 
-> 建议将 `.env` 放在 `~/.config/mailboxboy/.env`（或指定 `MAILBOXBOY_CONFIG_DIR`），无需把密码或 API Key 写进 MCP 配置文件。
+> 建议将 `.env` 放在 `~/.config/mailbox-labeler/.env`（或指定 `MAILBOX_LABELER_CONFIG_DIR`），无需把密码或 API Key 写进 MCP 配置文件。
 
 #### 内置 MCP 工具一览
 
@@ -105,7 +105,7 @@ npx skills add TennousuAthena/Mailbox-Boy-With-Jev
 
 ```mermaid
 flowchart LR
-  agent["AI Agent / MCP / Skill"] -->|stdio MCP 或 --json CLI| app["MailboxBoy (Go)"]
+  agent["AI Agent / MCP / Skill"] -->|stdio MCP 或 --json CLI| app["Mailbox-Labeler (Go)"]
   mb["IMAP / Gmail API"] -->|BODY.PEEK 批量预取| parse["编码修复 + HTML DOM + email.auth"]
   parse --> req["Compact 5Q / Full 13Q + Schema 校验"]
   req --> model["Decision / System One 接口 (/v1/decisions 或 /v1/systemone)"]
@@ -134,14 +134,14 @@ cp .env.example .env
 make check
 make build
 
-./bin/mailboxboy labels init
-./bin/mailboxboy safety spam dump off
-./bin/mailboxboy safety fraud dump off
-./bin/mailboxboy status --json
-./bin/mailboxboy sync --max 20 --json            # 安全演练（不写邮箱）
-./bin/mailboxboy labels ensure
-./bin/mailboxboy sync --since 7d --apply --json  # 断点续跑历史回溯
-./bin/mailboxboy serve                           # 常驻守护进程（:8080 + IMAP IDLE）
+./bin/mailbox-labeler labels init
+./bin/mailbox-labeler safety spam dump off
+./bin/mailbox-labeler safety fraud dump off
+./bin/mailbox-labeler status --json
+./bin/mailbox-labeler sync --max 20 --json            # 安全演练（不写邮箱）
+./bin/mailbox-labeler labels ensure
+./bin/mailbox-labeler sync --since 7d --apply --json  # 断点续跑历史回溯
+./bin/mailbox-labeler serve                           # 常驻守护进程（:8080 + IMAP IDLE）
 ```
 
 ### Docker Compose 常驻部署
@@ -154,14 +154,14 @@ make build
 ## 📁 项目结构
 
 ```text
-Mailbox-Boy-With-Jev/
+Mailbox-Labeler/
 ├── AGENTS.md                         # Coding Agent 自动发现的仓库规则与入口
 ├── Makefile                          # build / test / test-race / vet / fmt / check
 ├── skills/
-│   └── mailboxboy/
+│   └── mailbox-labeler/
 │       ├── SKILL.md                  # 可打包安装的 Agent Skill
 │       └── references/mcp-tools.md   # MCP 配置示例与工具 Schema
-├── cmd/mailboxboy/                   # CLI、serve 守护进程与内置 MCP 服务
+├── cmd/mailbox-labeler/                   # CLI、serve 守护进程与内置 MCP 服务
 ├── internal/
 │   ├── mailbox/                      # 与服务商无关的邮箱与批处理接口
 │   ├── imapx/                        # IMAP 客户端、批处理、RFC 2971 ID、IDLE

@@ -3,6 +3,7 @@ package config
 import "testing"
 
 func TestResolveMode(t *testing.T) {
+	t.Setenv("MAILBOX_LABELER_MODE", "")
 	t.Setenv("MAILBOXBOY_MODE", "")
 	t.Setenv("IMAP_HOST", "")
 	t.Setenv("IMAP_USER", "")
@@ -30,11 +31,19 @@ func TestResolveMode(t *testing.T) {
 		t.Fatalf("alias gmail = %q, %v", m, err)
 	}
 
-	// Explicit env MAILBOXBOY_MODE=standalone overrides IMAP_HOST.
-	t.Setenv("MAILBOXBOY_MODE", "standalone")
+	// Explicit env MAILBOX_LABELER_MODE=standalone overrides IMAP_HOST.
+	t.Setenv("MAILBOX_LABELER_MODE", "standalone")
 	m, err = ResolveMode("")
 	if err != nil || m != ModeStandalone {
 		t.Fatalf("env standalone = %q, %v", m, err)
+	}
+
+	// Legacy MAILBOXBOY_MODE alias still works when MAILBOX_LABELER_MODE is unset.
+	t.Setenv("MAILBOX_LABELER_MODE", "")
+	t.Setenv("MAILBOXBOY_MODE", "standalone")
+	m, err = ResolveMode("")
+	if err != nil || m != ModeStandalone {
+		t.Fatalf("legacy env standalone = %q, %v", m, err)
 	}
 
 	if _, err := ResolveMode("pop3"); err == nil {

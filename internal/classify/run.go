@@ -3,10 +3,10 @@ package classify
 import (
 	"context"
 
-	"mailboxboy/internal/mail"
-	"mailboxboy/internal/policy"
-	"mailboxboy/internal/taxonomy"
-	"mailboxboy/internal/typesafe"
+	"mailbox-labeler/internal/mail"
+	"mailbox-labeler/internal/policy"
+	"mailbox-labeler/internal/taxonomy"
+	"mailbox-labeler/internal/typesafe"
 )
 
 type Evaluator interface {

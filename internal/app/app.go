@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"os"
 
-	"mailboxboy/configs"
-	"mailboxboy/internal/config"
-	"mailboxboy/internal/taxonomy"
+	"mailbox-labeler/configs"
+	"mailbox-labeler/internal/config"
+	"mailbox-labeler/internal/taxonomy"
 )
 
 func LoadTaxonomy() (taxonomy.Document, error) {
@@ -14,7 +14,7 @@ func LoadTaxonomy() (taxonomy.Document, error) {
 	doc, err := taxonomy.LoadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return taxonomy.Document{}, fmt.Errorf("no taxonomy at %s; run mailboxboy labels init", path)
+			return taxonomy.Document{}, fmt.Errorf("no taxonomy at %s; run mailbox-labeler labels init", path)
 		}
 		return taxonomy.Document{}, err
 	}

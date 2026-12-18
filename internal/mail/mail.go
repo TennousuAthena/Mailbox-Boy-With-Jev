@@ -21,8 +21,8 @@ import (
 	"golang.org/x/text/encoding/traditionalchinese"
 	"golang.org/x/text/transform"
 
-	"mailboxboy/internal/config"
-	"mailboxboy/internal/typesafe"
+	"mailbox-labeler/internal/config"
+	"mailbox-labeler/internal/typesafe"
 )
 
 type Email struct {

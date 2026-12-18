@@ -2,9 +2,9 @@
 # Secrets stay on the host (.env for IMAP_* credentials / optional DECISION_API_KEY). Full steps: docs/deploy.md
 
 services:
-  mailboxboy:
+  mailbox-labeler:
     build: .
-    image: mailboxboy:local
+    image: mailbox-labeler:local
     restart: unless-stopped
     # If ./config is owned by root on the server, uncomment:
     # user: "0:0"
@@ -15,22 +15,22 @@ services:
     env_file:
       - .env
     environment:
-      MAILBOXBOY_CONFIG_DIR: /config
-      MAILBOXBOY_DATA_DIR: /data
-      MAILBOXBOY_LISTEN: ":8080"
-      MAILBOXBOY_POLL: "5s"
+      MAILBOX_LABELER_CONFIG_DIR: /config
+      MAILBOX_LABELER_DATA_DIR: /data
+      MAILBOX_LABELER_LISTEN: ":8080"
+      MAILBOX_LABELER_POLL: "5s"
       # Require an explicit DECISION_ENDPOINT (or legacy STARTLUX_ENDPOINT / TYPESAFE_ENDPOINT) in .env
       # so the container fails fast instead of sending mail to container loopback or an implicit HTTP host port.
-      MAILBOXBOY_REQUIRE_DECISION_ENDPOINT: "true"
+      MAILBOX_LABELER_REQUIRE_DECISION_ENDPOINT: "true"
       TZ: ${TZ:-UTC}
       # Mode: standalone (Gmail OAuth) | imap | auto (default auto)
-      # MAILBOXBOY_MODE: imap
+      # MAILBOX_LABELER_MODE: imap
       # Optional instant Gmail push in standalone mode (Pub/Sub push URL: https://host/hooks/gmail?token=...)
-      # GMAIL_PUBSUB_TOPIC: projects/YOUR_PROJECT/topics/gmail-mailboxboy
-      # MAILBOXBOY_WEBHOOK_TOKEN: change-me
+      # GMAIL_PUBSUB_TOPIC: projects/YOUR_PROJECT/topics/gmail-mailbox-labeler
+      # MAILBOX_LABELER_WEBHOOK_TOKEN: change-me
     volumes:
-      - ${MAILBOXBOY_CONFIG:-./config}:/config
-      - ${MAILBOXBOY_DATA:-./data}:/data
+      - ${MAILBOX_LABELER_CONFIG:-./config}:/config
+      - ${MAILBOX_LABELER_DATA:-./data}:/data
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
       interval: 30s

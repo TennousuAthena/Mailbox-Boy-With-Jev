@@ -22,4 +22,4 @@ jobs:
         run: go test -race -count=1 ./...
 
       - name: Build binary
-        run: go build -trimpath -o bin/mailboxboy ./cmd/mailboxboy
+        run: go build -trimpath -o bin/mailbox-labeler ./cmd/mailbox-labeler

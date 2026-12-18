@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"mailboxboy/internal/mail"
+	"mailbox-labeler/internal/mail"
 )
 
 // ErrCursorExpired indicates the persisted incremental sync cursor is no longer

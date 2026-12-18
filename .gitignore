@@ -1,4 +1,6 @@
 /bin/
+/mailbox-labeler
+/mailbox-labeler.exe
 /mailboxboy
 /mailboxboy.exe
 *.exe
@@ -16,6 +18,7 @@ token.json
 *.db
 config.yaml
 taxonomy.yaml
+.mailbox-labeler/
 .mailboxboy/
 dist/
 /config/*

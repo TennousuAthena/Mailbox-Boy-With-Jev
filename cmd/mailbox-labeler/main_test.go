@@ -17,9 +17,9 @@ import (
 	"github.com/emersion/go-imap/v2/imapserver"
 	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
 
-	"mailboxboy/internal/config"
-	"mailboxboy/internal/store"
-	"mailboxboy/internal/typesafe"
+	"mailbox-labeler/internal/config"
+	"mailbox-labeler/internal/store"
+	"mailbox-labeler/internal/typesafe"
 )
 
 func TestCLIDumpRequestAndSafetySwitch(t *testing.T) {
@@ -29,8 +29,8 @@ func TestCLIDumpRequestAndSafetySwitch(t *testing.T) {
 	}
 	tmp := t.TempDir()
 	t.Chdir(tmp)
-	t.Setenv("MAILBOXBOY_CONFIG_DIR", tmp)
-	t.Setenv("MAILBOXBOY_DATA_DIR", tmp)
+	t.Setenv("MAILBOX_LABELER_CONFIG_DIR", tmp)
+	t.Setenv("MAILBOX_LABELER_DATA_DIR", tmp)
 
 	if err := run([]string{"labels", "init"}); err != nil {
 		t.Fatal(err)
@@ -70,7 +70,7 @@ func TestCLIDumpRequestAndSafetySwitch(t *testing.T) {
 	if _, ok := req.Questions[typesafe.QuestionSafetyFraud]; !ok {
 		t.Fatal("fraud should remain")
 	}
-	if !strings.Contains(string(payload), `"schema_version": "mailboxboy.state.v1"`) {
+	if !strings.Contains(string(payload), `"schema_version": "mailbox-labeler.state.v1"`) {
 		t.Fatal(string(payload))
 	}
 }
@@ -175,9 +175,9 @@ func TestCLIIMAPModeEndToEnd(t *testing.T) {
 	// 3. Configure isolated temp dirs + IMAP env vars.
 	tmp := t.TempDir()
 	t.Chdir(tmp)
-	t.Setenv("MAILBOXBOY_CONFIG_DIR", tmp)
-	t.Setenv("MAILBOXBOY_DATA_DIR", tmp)
-	t.Setenv("MAILBOXBOY_MODE", "imap")
+	t.Setenv("MAILBOX_LABELER_CONFIG_DIR", tmp)
+	t.Setenv("MAILBOX_LABELER_DATA_DIR", tmp)
+	t.Setenv("MAILBOX_LABELER_MODE", "imap")
 	t.Setenv("IMAP_HOST", ln.Addr().String())
 	t.Setenv("IMAP_USER", "alice@example.com")
 	t.Setenv("IMAP_PASS", "app-secret")

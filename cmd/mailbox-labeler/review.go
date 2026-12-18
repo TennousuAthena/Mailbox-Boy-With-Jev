@@ -6,11 +6,11 @@ import (
 	"strconv"
 	"strings"
 
-	"mailboxboy/internal/app"
-	"mailboxboy/internal/config"
-	"mailboxboy/internal/imapx"
-	"mailboxboy/internal/policy"
-	"mailboxboy/internal/store"
+	"mailbox-labeler/internal/app"
+	"mailbox-labeler/internal/config"
+	"mailbox-labeler/internal/imapx"
+	"mailbox-labeler/internal/policy"
+	"mailbox-labeler/internal/store"
 )
 
 func cmdReview(ctx context.Context, explicitMode string, args []string) error {
@@ -66,7 +66,7 @@ func cmdReview(ctx context.Context, explicitMode string, args []string) error {
 	case spam:
 		resolution = "spam"
 	default:
-		return fmt.Errorf("usage: mailboxboy review --id ID --accept|--spam [--apply]")
+		return fmt.Errorf("usage: mailbox-labeler review --id ID --accept|--spam [--apply]")
 	}
 	rec, err := resolveReview(ctx, db, explicitMode, id, resolution, apply)
 	if err != nil {

@@ -10,8 +10,8 @@ import (
 
 	"google.golang.org/api/gmail/v1"
 
-	"mailboxboy/internal/config"
-	"mailboxboy/internal/mailbox"
+	"mailbox-labeler/internal/config"
+	"mailbox-labeler/internal/mailbox"
 )
 
 // Backend adapts *Client to the provider-agnostic mailbox.Client interface for

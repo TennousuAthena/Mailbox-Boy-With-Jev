@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"mailboxboy/internal/store"
+	"mailbox-labeler/internal/store"
 )
 
 func TestUpsertAndReview(t *testing.T) {

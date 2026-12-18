@@ -6,15 +6,15 @@ import (
 	"strconv"
 	"strings"
 
-	"mailboxboy/internal/app"
-	"mailboxboy/internal/classify"
-	"mailboxboy/internal/mailbox"
-	"mailboxboy/internal/taxonomy"
+	"mailbox-labeler/internal/app"
+	"mailbox-labeler/internal/classify"
+	"mailbox-labeler/internal/mailbox"
+	"mailbox-labeler/internal/taxonomy"
 )
 
 func cmdLabels(ctx context.Context, explicitMode string, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: mailboxboy labels init|list|add|set|disable|ensure|strip")
+		return fmt.Errorf("usage: mailbox-labeler labels init|list|add|set|disable|ensure|strip")
 	}
 	switch args[0] {
 	case "init":
@@ -53,7 +53,7 @@ func cmdLabels(ctx context.Context, explicitMode string, args []string) error {
 		return labelsSet(args[1:])
 	case "disable":
 		if len(args) != 2 {
-			return fmt.Errorf("usage: mailboxboy labels disable ID")
+			return fmt.Errorf("usage: mailbox-labeler labels disable ID")
 		}
 		return labelsDisable(args[1])
 	case "ensure":
@@ -74,7 +74,7 @@ func labelsAdd(args []string) error {
 	thRaw, args, _ := flagVal(args, "--threshold")
 	_ = args
 	if name == "" || desc == "" {
-		return fmt.Errorf("usage: mailboxboy labels add --name NAME --desc TEXT [--id ID]")
+		return fmt.Errorf("usage: mailbox-labeler labels add --name NAME --desc TEXT [--id ID]")
 	}
 	if id == "" {
 		var err error
@@ -119,7 +119,7 @@ func labelsAdd(args []string) error {
 
 func labelsSet(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: mailboxboy labels set ID [--name NAME] [--desc TEXT] [--gmail NAME] [--threshold N]")
+		return fmt.Errorf("usage: mailbox-labeler labels set ID [--name NAME] [--desc TEXT] [--gmail NAME] [--threshold N]")
 	}
 	id := args[0]
 	args = args[1:]
@@ -221,7 +221,7 @@ func labelsStrip(ctx context.Context, explicitMode string, args []string) error 
 	}
 	among, args, hasIf := flagVal(args, "--if")
 	if len(args) != 1 {
-		return fmt.Errorf("usage: mailboxboy labels strip NAME [--if OTHER]")
+		return fmt.Errorf("usage: mailbox-labeler labels strip NAME [--if OTHER]")
 	}
 	name := args[0]
 	mb, err := openBackend(ctx, explicitMode)

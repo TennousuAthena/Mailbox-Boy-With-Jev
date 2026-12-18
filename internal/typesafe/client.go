@@ -92,7 +92,7 @@ func ResolveRawEndpoint() string {
 // RequireDecisionEndpoint reports whether an explicit decision endpoint env var
 // (DECISION_ENDPOINT, STARTLUX_ENDPOINT, or TYPESAFE_ENDPOINT) is required.
 func RequireDecisionEndpoint() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("MAILBOXBOY_REQUIRE_DECISION_ENDPOINT"))) {
+	switch strings.ToLower(firstNonEmptyEnv("MAILBOX_LABELER_REQUIRE_DECISION_ENDPOINT", "MAILBOXBOY_REQUIRE_DECISION_ENDPOINT")) {
 	case "1", "true", "yes", "on":
 		return true
 	default:
@@ -142,7 +142,7 @@ type endpointKeyPair struct {
 
 // ResolveEndpointAndAPIKey resolves the active decision endpoint and Bearer
 // token safely across DECISION_*, STARTLUX_*, and TYPESAFE_* env vars:
-//   - If MAILBOXBOY_REQUIRE_DECISION_ENDPOINT=true and no explicit endpoint is
+//   - If MAILBOX_LABELER_REQUIRE_DECISION_ENDPOINT=true and no explicit endpoint is
 //     configured, returns an actionable error rather than falling back to
 //     loopback or an implicit host gateway.
 //   - When an explicit endpoint is set and its matching API key is set, uses
@@ -187,7 +187,7 @@ func ResolveEndpointAndAPIKey() (string, string, error) {
 
 	if activeIdx < 0 {
 		if RequireDecisionEndpoint() {
-			return "", "", fmt.Errorf("decision endpoint not configured (MAILBOXBOY_REQUIRE_DECISION_ENDPOINT=true): set DECISION_ENDPOINT (or legacy STARTLUX_ENDPOINT / TYPESAFE_ENDPOINT) in .env, e.g. https://your-decision-host/v1/systemone or http://host.docker.internal:8000/v1/systemone for a trusted local host server")
+			return "", "", fmt.Errorf("decision endpoint not configured (MAILBOX_LABELER_REQUIRE_DECISION_ENDPOINT=true): set DECISION_ENDPOINT (or legacy STARTLUX_ENDPOINT / TYPESAFE_ENDPOINT) in .env, e.g. https://your-decision-host/v1/systemone or http://host.docker.internal:8000/v1/systemone for a trusted local host server")
 		}
 		return DefaultEndpoint, firstNonEmptyEnv("DECISION_API_KEY", "STARTLUX_API_KEY", "TYPESAFE_API_KEY"), nil
 	}

@@ -17,11 +17,11 @@ import (
 	"github.com/emersion/go-imap/v2/imapserver"
 	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
 
-	"mailboxboy/internal/app"
-	"mailboxboy/internal/config"
-	"mailboxboy/internal/mailbox"
-	"mailboxboy/internal/store"
-	"mailboxboy/internal/typesafe"
+	"mailbox-labeler/internal/app"
+	"mailbox-labeler/internal/config"
+	"mailbox-labeler/internal/mailbox"
+	"mailbox-labeler/internal/store"
+	"mailbox-labeler/internal/typesafe"
 )
 
 func TestMCPServerEndToEnd(t *testing.T) {
@@ -121,9 +121,9 @@ func TestMCPServerEndToEnd(t *testing.T) {
 
 	// 3. Isolated config/data and env.
 	tmp := t.TempDir()
-	t.Setenv("MAILBOXBOY_CONFIG_DIR", tmp)
-	t.Setenv("MAILBOXBOY_DATA_DIR", tmp)
-	t.Setenv("MAILBOXBOY_MODE", "imap")
+	t.Setenv("MAILBOX_LABELER_CONFIG_DIR", tmp)
+	t.Setenv("MAILBOX_LABELER_DATA_DIR", tmp)
+	t.Setenv("MAILBOX_LABELER_MODE", "imap")
 	t.Setenv("IMAP_HOST", ln.Addr().String())
 	t.Setenv("IMAP_USER", "agent-user@example.com")
 	t.Setenv("IMAP_PASS", "super-secret-imap-pass")
@@ -323,9 +323,10 @@ func (s *testReviewSession) Store(w *imapserver.FetchWriter, set imap.NumSet, fl
 
 func TestStatusRedactsDecisionEndpointCredentials(t *testing.T) {
 	tmp := t.TempDir()
-	t.Setenv("MAILBOXBOY_CONFIG_DIR", tmp)
-	t.Setenv("MAILBOXBOY_DATA_DIR", tmp)
+	t.Setenv("MAILBOX_LABELER_CONFIG_DIR", tmp)
+	t.Setenv("MAILBOX_LABELER_DATA_DIR", tmp)
 	t.Setenv("DECISION_ENDPOINT", "")
+	t.Setenv("MAILBOX_LABELER_REQUIRE_DECISION_ENDPOINT", "")
 	t.Setenv("MAILBOXBOY_REQUIRE_DECISION_ENDPOINT", "")
 	t.Setenv("DECISION_MODEL", "")
 	t.Setenv("DECISION_API_KEY", "")
@@ -393,8 +394,8 @@ func TestStatusRedactsDecisionEndpointCredentials(t *testing.T) {
 
 func TestMCPSyncPreflightEmptyFailedAndChangedCursor(t *testing.T) {
 	tmp := t.TempDir()
-	t.Setenv("MAILBOXBOY_CONFIG_DIR", tmp)
-	t.Setenv("MAILBOXBOY_DATA_DIR", tmp)
+	t.Setenv("MAILBOX_LABELER_CONFIG_DIR", tmp)
+	t.Setenv("MAILBOX_LABELER_DATA_DIR", tmp)
 	if _, err := app.InitTaxonomy(false); err != nil {
 		t.Fatal(err)
 	}
@@ -457,9 +458,9 @@ func TestMCPClassifyDryRunDoesNotCacheBeforeApply(t *testing.T) {
 	t.Cleanup(func() { _ = srv.Close(); _ = ln.Close() })
 
 	tmp := t.TempDir()
-	t.Setenv("MAILBOXBOY_CONFIG_DIR", tmp)
-	t.Setenv("MAILBOXBOY_DATA_DIR", tmp)
-	t.Setenv("MAILBOXBOY_MODE", "imap")
+	t.Setenv("MAILBOX_LABELER_CONFIG_DIR", tmp)
+	t.Setenv("MAILBOX_LABELER_DATA_DIR", tmp)
+	t.Setenv("MAILBOX_LABELER_MODE", "imap")
 	t.Setenv("IMAP_HOST", ln.Addr().String())
 	t.Setenv("IMAP_USER", "agent-user@example.com")
 	t.Setenv("IMAP_PASS", "secret-pass")

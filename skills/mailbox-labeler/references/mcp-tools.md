@@ -1,9 +1,9 @@
-# MailboxBoy MCP Tools Reference
+# Mailbox-Labeler MCP Tools Reference
 
 Start the built-in stdio Model Context Protocol (MCP) server with:
 
 ```bash
-mailboxboy mcp
+mailbox-labeler mcp
 ```
 
 Optional `--mode imap|standalone` sets the default backend for the session. All JSON-RPC frames travel over `stdin`/`stdout`; diagnostic logs go exclusively to `stderr`.
@@ -15,23 +15,23 @@ Optional `--mode imap|standalone` sets the default backend for the session. All 
 ```json
 {
   "mcpServers": {
-    "mailboxboy": {
-      "command": "/absolute/path/to/mailboxboy",
+    "mailbox-labeler": {
+      "command": "/absolute/path/to/mailbox-labeler",
       "args": ["mcp"],
       "env": {
-        "MAILBOXBOY_CONFIG_DIR": "/path/to/config",
-        "MAILBOXBOY_DATA_DIR": "/path/to/data"
+        "MAILBOX_LABELER_CONFIG_DIR": "/path/to/config",
+        "MAILBOX_LABELER_DATA_DIR": "/path/to/data"
       }
     }
   }
 }
 ```
 
-> Tip: If `.env` lives in `MAILBOXBOY_CONFIG_DIR` (default `~/.config/mailboxboy/.env`), MailboxBoy loads it automatically — you do not need to duplicate credentials inside the MCP client JSON.
+> Tip: If `.env` lives in `MAILBOX_LABELER_CONFIG_DIR` (default `~/.config/mailbox-labeler/.env`), Mailbox-Labeler loads it automatically — you do not need to duplicate credentials inside the MCP client JSON.
 
 ### Claude Code / Codex / OpenCode
 
-Register the same stdio command (`command: "mailboxboy"`, `args: ["mcp"]`) in your agent's MCP configuration file.
+Register the same stdio command (`command: "mailbox-labeler"`, `args: ["mcp"]`) in your agent's MCP configuration file.
 
 ---
 

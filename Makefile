@@ -1,5 +1,5 @@
-BINARY  := bin/mailboxboy
-PKG     := ./cmd/mailboxboy
+BINARY  := bin/mailbox-labeler
+PKG     := ./cmd/mailbox-labeler
 
 .PHONY: all build install test test-race vet fmt check clean
 
@@ -27,4 +27,4 @@ fmt:
 check: vet test-race
 
 clean:
-	rm -rf bin/ mailboxboy coverage.out
+	rm -rf bin/ mailbox-labeler coverage.out

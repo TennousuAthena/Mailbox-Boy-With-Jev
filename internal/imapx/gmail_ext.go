@@ -16,7 +16,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 
-	"mailboxboy/internal/mailbox"
+	"mailbox-labeler/internal/mailbox"
 )
 
 var (

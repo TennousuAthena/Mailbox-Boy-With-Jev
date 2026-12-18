@@ -6,14 +6,14 @@ import (
 	"os"
 	"strings"
 
-	"mailboxboy/internal/app"
-	"mailboxboy/internal/config"
-	"mailboxboy/internal/gmailx"
-	"mailboxboy/internal/imapx"
-	"mailboxboy/internal/mailbox"
-	"mailboxboy/internal/policy"
-	"mailboxboy/internal/store"
-	"mailboxboy/internal/taxonomy"
+	"mailbox-labeler/internal/app"
+	"mailbox-labeler/internal/config"
+	"mailbox-labeler/internal/gmailx"
+	"mailbox-labeler/internal/imapx"
+	"mailbox-labeler/internal/mailbox"
+	"mailbox-labeler/internal/policy"
+	"mailbox-labeler/internal/store"
+	"mailbox-labeler/internal/taxonomy"
 )
 
 type storeCopyRefAdapter struct {

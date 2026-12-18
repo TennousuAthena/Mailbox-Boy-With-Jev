@@ -11,37 +11,37 @@
 ## One-time setup
 
 ```bash
-cd Mailbox-Boy-With-Jev
+cd Mailbox-Labeler
 cp .env.example .env
 
-go run ./cmd/mailboxboy labels init
+go run ./cmd/mailbox-labeler labels init
 ```
 
-This writes `~/.config/mailboxboy/taxonomy.yaml` from `configs/default-taxonomy.yaml`.
+This writes `~/.config/mailbox-labeler/taxonomy.yaml` from `configs/default-taxonomy.yaml`.
 
 ### IMAP mode setup
 
 Add your IMAP credentials to `.env`:
 
 ```bash
-MAILBOXBOY_MODE=imap
+MAILBOX_LABELER_MODE=imap
 IMAP_HOST=imap.gmail.com:993   # or imap.qq.com:993, imap.163.com:993, imap.mail.me.com:993, imap.fastmail.com:993
 IMAP_USER=you@example.com
 IMAP_PASS=xxxx-xxxx-xxxx-xxxx  # Gmail App Password or provider 授权码
 # IMAP_LABEL_MODE=auto         # auto (Gmail multi-label / copy) | copy | move
-# IMAP_LABEL_PREFIX=           # optional folder prefix, e.g. MailboxBoy/
+# IMAP_LABEL_PREFIX=           # optional folder prefix, e.g. Mailbox-Labeler/
 ```
 
 Verify connectivity, capabilities, and detected spam folder:
 
 ```bash
-go run ./cmd/mailboxboy auth
+go run ./cmd/mailbox-labeler auth
 ```
 
 Create the taxonomy labels/folders:
 
 ```bash
-go run ./cmd/mailboxboy labels ensure
+go run ./cmd/mailbox-labeler labels ensure
 ```
 
 ### Standalone (Google OAuth) setup
@@ -49,19 +49,19 @@ go run ./cmd/mailboxboy labels ensure
 Download a Desktop OAuth client JSON from Google Cloud Console (tip: [Personal Mode shortcut](https://console.cloud.google.com/auth/overview/personal?apis=ws&clientType=desktop) avoids the 7-day testing token expiry) and save it as:
 
 ```text
-~/.config/mailboxboy/credentials.json
+~/.config/mailbox-labeler/credentials.json
 ```
 
 Authorize (browser opens; keep the CLI running until it prints `saved token`):
 
 ```bash
-go run ./cmd/mailboxboy --mode standalone auth
+go run ./cmd/mailbox-labeler --mode standalone auth
 ```
 
 Create the Gmail labels named in the taxonomy (`校园`, `金融`, `通知/重要`, …):
 
 ```bash
-go run ./cmd/mailboxboy --mode standalone labels ensure
+go run ./cmd/mailbox-labeler --mode standalone labels ensure
 ```
 
 ## First classification
@@ -69,27 +69,27 @@ go run ./cmd/mailboxboy --mode standalone labels ensure
 Dry-run (decision endpoint is called; mailbox is **not** modified):
 
 ```bash
-go run ./cmd/mailboxboy sync --max 20
+go run ./cmd/mailbox-labeler sync --max 20
 ```
 
 Write labels:
 
 ```bash
-go run ./cmd/mailboxboy sync --max 20 --apply
+go run ./cmd/mailbox-labeler sync --max 20 --apply
 ```
 
 Re-scan the latest INBOX page (ignores the history cursor), or backfill a date range:
 
 ```bash
-go run ./cmd/mailboxboy sync --max 100 --apply --full
-go run ./cmd/mailboxboy sync --since 7d --apply
-go run ./cmd/mailboxboy sync --since 2026-10-18 --concurrency 8 --apply
+go run ./cmd/mailbox-labeler sync --max 100 --apply --full
+go run ./cmd/mailbox-labeler sync --since 7d --apply
+go run ./cmd/mailbox-labeler sync --since 2026-10-18 --concurrency 8 --apply
 ```
 
 Daemon (poll + HTTP). Default **applies** labels:
 
 ```bash
-go run ./cmd/mailboxboy serve
+go run ./cmd/mailbox-labeler serve
 ```
 
 - Health: `curl http://127.0.0.1:8080/healthz`
@@ -98,7 +98,7 @@ go run ./cmd/mailboxboy serve
 
 ## Taxonomy
 
-Edit `~/.config/mailboxboy/taxonomy.yaml` (or `./config/taxonomy.yaml` in Docker).
+Edit `~/.config/mailbox-labeler/taxonomy.yaml` (or `./config/taxonomy.yaml` in Docker).
 
 ### Noul label
 
@@ -116,8 +116,8 @@ Edit `~/.config/mailboxboy/taxonomy.yaml` (or `./config/taxonomy.yaml` in Docker
 CLI equivalent:
 
 ```bash
-go run ./cmd/mailboxboy labels add --id pets --name 宠物 --desc "Mail about the owner's animals." --gmail 宠物
-go run ./cmd/mailboxboy labels ensure
+go run ./cmd/mailbox-labeler labels add --id pets --name 宠物 --desc "Mail about the owner's animals." --gmail 宠物
+go run ./cmd/mailbox-labeler labels ensure
 ```
 
 `id` must match `^[a-z][a-z0-9_]*$`. At most 40 enabled user labels.
@@ -129,9 +129,9 @@ Levels are ordered. Only the **selected** level’s `gmail` is written. Omit `gm
 ### Safety switches
 
 ```bash
-go run ./cmd/mailboxboy safety spam off
-go run ./cmd/mailboxboy safety fraud on
-go run ./cmd/mailboxboy labels list
+go run ./cmd/mailbox-labeler safety spam off
+go run ./cmd/mailbox-labeler safety fraud on
+go run ./cmd/mailbox-labeler labels list
 ```
 
 ### Owner hints
@@ -175,18 +175,18 @@ Changing descriptions changes the **pack version**; already-classified messages 
 | `DECISION_THINK_BUDGET` | Optional max thought tokens. Legacy `STARTLUX_THINK_BUDGET` alias also works. |
 | `DECISION_MIX` | Optional readout mix in `[0, 1]`. Legacy `STARTLUX_MIX` alias also works. |
 | `DECISION_TIMEOUT` | HTTP timeout for decision calls (default `180s`). Legacy `STARTLUX_TIMEOUT` alias also works. |
-| `MAILBOXBOY_REQUIRE_DECISION_ENDPOINT` | Set `true` (used by `docker-compose.yml`) to require an explicit endpoint variable and fail fast instead of using `http://127.0.0.1:8000/v1/systemone`. |
-| `MAILBOXBOY_MODE` | `standalone` \| `imap` \| `auto` (default `auto`) |
-| `MAILBOXBOY_PACK_MODE` | `compact` (default, 5Q `choice` ~4× faster) \| `full` (13Q per-label `noul`) |
-| `MAILBOXBOY_CONCURRENCY` | Parallel classification workers in `sync` (default `8`) |
-| `MAILBOXBOY_BODY_MODE` | `rendered` (default, HTML DOM text) \| `text` (plain-first) \| `raw_html` |
-| `MAILBOXBOY_BODY_MAX_CHARS` | Max body characters sent to the model (default `3000`, max `12000`) |
-| `MAILBOXBOY_INCLUDE_AUTH` | `true` (default) \| `false` — include SPF/DKIM/DMARC/ESP/forwarding/link-domain signals |
-| `MAILBOXBOY_CONFIG_DIR` | Taxonomy + standalone OAuth JSON |
-| `MAILBOXBOY_DATA_DIR` | SQLite |
-| `MAILBOXBOY_LISTEN` | `serve` bind (default `:8080`) |
-| `MAILBOXBOY_POLL` | Sync poll interval (default `5s`; `0` = hooks/IDLE only) |
-| `MAILBOXBOY_WEBHOOK_TOKEN` | Bearer / `?token=` / `X-MailboxBoy-Token` |
+| `MAILBOX_LABELER_REQUIRE_DECISION_ENDPOINT` | Set `true` (used by `docker-compose.yml`) to require an explicit endpoint variable and fail fast instead of using `http://127.0.0.1:8000/v1/systemone`. |
+| `MAILBOX_LABELER_MODE` | `standalone` \| `imap` \| `auto` (default `auto`) |
+| `MAILBOX_LABELER_PACK_MODE` | `compact` (default, 5Q `choice` ~4× faster) \| `full` (13Q per-label `noul`) |
+| `MAILBOX_LABELER_CONCURRENCY` | Parallel classification workers in `sync` (default `8`) |
+| `MAILBOX_LABELER_BODY_MODE` | `rendered` (default, HTML DOM text) \| `text` (plain-first) \| `raw_html` |
+| `MAILBOX_LABELER_BODY_MAX_CHARS` | Max body characters sent to the model (default `3000`, max `12000`) |
+| `MAILBOX_LABELER_INCLUDE_AUTH` | `true` (default) \| `false` — include SPF/DKIM/DMARC/ESP/forwarding/link-domain signals |
+| `MAILBOX_LABELER_CONFIG_DIR` | Taxonomy + standalone OAuth JSON |
+| `MAILBOX_LABELER_DATA_DIR` | SQLite |
+| `MAILBOX_LABELER_LISTEN` | `serve` bind (default `:8080`) |
+| `MAILBOX_LABELER_POLL` | Sync poll interval (default `5s`; `0` = hooks/IDLE only) |
+| `MAILBOX_LABELER_WEBHOOK_TOKEN` | Bearer / `?token=` / `X-Mailbox-Labeler-Token` |
 | `GMAIL_PUBSUB_TOPIC` | Standalone only: `projects/…/topics/…` for `users.watch` |
 | `IMAP_HOST` | IMAP mode: `host[:port]` (default port `993` for TLS, `143` for STARTTLS) |
 | `IMAP_USER` | IMAP mode: login username / email |
@@ -195,7 +195,7 @@ Changing descriptions changes the **pack version**; already-classified messages 
 | `IMAP_INBOX` | Mailbox to sync (default `INBOX`) |
 | `IMAP_SPAM_MAILBOX` | Optional spam folder override (auto-detected via `\Junk`) |
 | `IMAP_LABEL_MODE` | `auto` (default) \| `copy` \| `move` |
-| `IMAP_LABEL_PREFIX` | Optional folder prefix (e.g. `Labels/` or `MailboxBoy/`) |
+| `IMAP_LABEL_PREFIX` | Optional folder prefix (e.g. `Labels/` or `Mailbox-Labeler/`) |
 | `IMAP_IDLE` | `true` (default) \| `false` — enable real-time `IDLE` watcher in `serve` |
 
 ### Endpoint & API Key Pairing Rules
@@ -204,28 +204,28 @@ Always prefer explicit matching pairs (`DECISION_ENDPOINT` + `DECISION_API_KEY`,
 
 - **Same server:** If `DECISION_ENDPOINT` is set without `DECISION_API_KEY`, a legacy key (`STARTLUX_API_KEY` or `TYPESAFE_API_KEY`) is reused only when the configuration establishes the same `scheme://host:port` (either via a matching legacy endpoint variable, or when `DECISION_ENDPOINT` targets the default `http://127.0.0.1:8000` origin).
 - **Different server:** A legacy key bound to a different endpoint host/port/scheme is never sent to `DECISION_ENDPOINT`.
-- **Ambiguous unbound/bare key:** If a non-default `DECISION_ENDPOINT` is set without `DECISION_API_KEY` while an unbound legacy key or bare `.env` key line (`TYPESAFE_API_KEY`) is present, MailboxBoy fails fast with an actionable error asking you to set `DECISION_API_KEY` (or unset the legacy key) rather than leaking the token or silently failing with HTTP 401.
+- **Ambiguous unbound/bare key:** If a non-default `DECISION_ENDPOINT` is set without `DECISION_API_KEY` while an unbound legacy key or bare `.env` key line (`TYPESAFE_API_KEY`) is present, Mailbox-Labeler fails fast with an actionable error asking you to set `DECISION_API_KEY` (or unset the legacy key) rather than leaking the token or silently failing with HTTP 401.
 
 ## Review queue
 
 Gray-zone safety, vetoed spam, or “no life label fired” set `待复核`. List:
 
 ```bash
-go run ./cmd/mailboxboy review --limit 50
+go run ./cmd/mailbox-labeler review --limit 50
 ```
 
 Mark locally and optionally write Gmail:
 
 ```bash
-go run ./cmd/mailboxboy review --id MESSAGE_ID --accept --apply
-go run ./cmd/mailboxboy review --id MESSAGE_ID --spam --apply
+go run ./cmd/mailbox-labeler review --id MESSAGE_ID --accept --apply
+go run ./cmd/mailbox-labeler review --id MESSAGE_ID --spam --apply
 ```
 
 ## Tests
 
 ```bash
 go test ./...
-go run ./cmd/mailboxboy eval
+go run ./cmd/mailbox-labeler eval
 ```
 
 Fixtures live in `testdata/eml` and `testdata/golden.jsonl`.

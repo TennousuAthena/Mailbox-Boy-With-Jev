@@ -1,6 +1,6 @@
 <div align="center">
 
-# 📬 MailboxBoy
+# 📬 Mailbox-Labeler
 
 **Agent-First Personal Mail Classifier & Labeler**
 
@@ -9,8 +9,8 @@
 **English** | [简体中文](README.zh-CN.md)
 
 [![Go](https://img.shields.io/badge/Go-1.24+-00ADD8?logo=go&logoColor=white)](go.mod)
-[![MCP](https://img.shields.io/badge/MCP-Stdio%20Server-6E56CF)](skills/mailboxboy/references/mcp-tools.md)
-[![Agent Skill](https://img.shields.io/badge/Agent-Skill%20Ready-10B981)](skills/mailboxboy/SKILL.md)
+[![MCP](https://img.shields.io/badge/MCP-Stdio%20Server-6E56CF)](skills/mailbox-labeler/references/mcp-tools.md)
+[![Agent Skill](https://img.shields.io/badge/Agent-Skill%20Ready-10B981)](skills/mailbox-labeler/SKILL.md)
 [![Decision / System One](https://img.shields.io/badge/API-Decision%20%2F%20System%20One-F59E0B)](#key-capabilities)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -18,27 +18,27 @@
 
 ---
 
-**MailboxBoy** is designed to be operated by **AI agents** (via **MCP** or an installable **Agent Skill**) rather than manual clicking. It classifies mixed English/Chinese emails into your personal taxonomy through **any Decision / System One compatible endpoint** (`/v1/decisions` or `/v1/systemone`, self-hosted or remote), while deterministic Go policy controls safety gates, anti-fraud authentication checks, review routing, and mailbox writes.
+**Mailbox-Labeler** is designed to be operated by **AI agents** (via **MCP** or an installable **Agent Skill**) rather than manual clicking. It classifies mixed English/Chinese emails into your personal taxonomy through **any Decision / System One compatible endpoint** (`/v1/decisions` or `/v1/systemone`, self-hosted or remote), while deterministic Go policy controls safety gates, anti-fraud authentication checks, review routing, and mailbox writes.
 
 - **Works with any Decision / System One API:** Connects to any server implementing the structured Decision (`/v1/decisions`) or System One (`/v1/systemone`) protocol (`noul`, `choice`, `score`) — bring your own self-hosted deployment or remote endpoint.
 - **No send, no delete, unread-safe:** Never sends or deletes mail; IMAP reads always use `BODY.PEEK[]` so unread flags stay untouched.
 - **Any email provider, zero GCP/OAuth pain:** Use standard **IMAP** with an App Password / 授权码 (Gmail, QQ, 163/126, iCloud, Fastmail, Proton Bridge, self-hosted) or **standalone Gmail API OAuth**.
-- **Built for AI Agents:** Ships a zero-dependency **MCP stdio server (`mailboxboy mcp`)**, structured **`--json` CLI**, installable **`skills/mailboxboy/SKILL.md`**, and a dedicated [**Agent Operating Guide**](docs/agent.md).
+- **Built for AI Agents:** Ships a zero-dependency **MCP stdio server (`mailbox-labeler mcp`)**, structured **`--json` CLI**, installable **`skills/mailbox-labeler/SKILL.md`**, and a dedicated [**Agent Operating Guide**](docs/agent.md).
 
 ---
 
 ## ⚡ One-Click Agent Setup Prompt
 
-Copy and paste this prompt to your AI coding assistant (Claude Code, Codex, Cursor, Antigravity, OpenCode, etc.) to have it install, configure, dry-run, and connect MailboxBoy safely for you:
+Copy and paste this prompt to your AI coding assistant (Claude Code, Codex, Cursor, Antigravity, OpenCode, etc.) to have it install, configure, dry-run, and connect Mailbox-Labeler safely for you:
 
 ```text
-Clone https://github.com/TennousuAthena/Mailbox-Boy-With-Jev (or use the local checkout) and set up MailboxBoy for my inbox by strictly following docs/agent.md and skills/mailboxboy/SKILL.md:
+Clone https://github.com/TennousuAthena/Mailbox-Labeler (or use the local checkout) and set up Mailbox-Labeler for my inbox by strictly following docs/agent.md and skills/mailbox-labeler/SKILL.md:
 
 1. Build the binary (`make build`) and verify `make test` passes.
 2. Ask me for my Decision / System One API endpoint (`/v1/systemone` or `/v1/decisions`), model ID, and whether an API key is needed, then confirm connectivity.
 3. Ask me whether to use IMAP mode (recommended: App Password / 授权码, works with Gmail/QQ/163/iCloud/Fastmail) or standalone Gmail OAuth, then guide me to place credentials safely in `.env` — NEVER print, echo, or commit secrets.
-4. Initialize `taxonomy.yaml` and set safe tag-only mode first (`mailboxboy safety spam dump off` and `mailboxboy safety fraud dump off`).
-5. Verify connectivity via `./bin/mailboxboy status --json`, then run a dry-run on my latest 20 emails (`./bin/mailboxboy sync --max 20 --json`) and show me a clean summary table before asking whether to `--apply` labels or register `mailboxboy mcp`.
+4. Initialize `taxonomy.yaml` and set safe tag-only mode first (`mailbox-labeler safety spam dump off` and `mailbox-labeler safety fraud dump off`).
+5. Verify connectivity via `./bin/mailbox-labeler status --json`, then run a dry-run on my latest 20 emails (`./bin/mailbox-labeler sync --max 20 --json`) and show me a clean summary table before asking whether to `--apply` labels or register `mailbox-labeler mcp`.
 ```
 
 ---
@@ -47,31 +47,31 @@ Clone https://github.com/TennousuAthena/Mailbox-Boy-With-Jev (or use the local c
 
 ### Option 1: Install as an Agent Skill
 
-This repository packages a ready-to-use Skill at [`skills/mailboxboy/SKILL.md`](skills/mailboxboy/SKILL.md) (with MCP tool reference in [`skills/mailboxboy/references/mcp-tools.md`](skills/mailboxboy/references/mcp-tools.md)):
+This repository packages a ready-to-use Skill at [`skills/mailbox-labeler/SKILL.md`](skills/mailbox-labeler/SKILL.md) (with MCP tool reference in [`skills/mailbox-labeler/references/mcp-tools.md`](skills/mailbox-labeler/references/mcp-tools.md)):
 
 ```bash
 # Install via the skills CLI
-npx skills add TennousuAthena/Mailbox-Boy-With-Jev
+npx skills add TennousuAthena/Mailbox-Labeler
 
-# Or symlink/copy skills/mailboxboy into your agent's skills directory
+# Or symlink/copy skills/mailbox-labeler into your agent's skills directory
 ```
 
-### Option 2: Connect the Built-in MCP Server (`mailboxboy mcp`)
+### Option 2: Connect the Built-in MCP Server (`mailbox-labeler mcp`)
 
-Build the binary (`make build`) and register `mailboxboy mcp` in Claude Desktop, Cursor, Claude Code, Codex, or any MCP-compatible host:
+Build the binary (`make build`) and register `mailbox-labeler mcp` in Claude Desktop, Cursor, Claude Code, Codex, or any MCP-compatible host:
 
 ```json
 {
   "mcpServers": {
-    "mailboxboy": {
-      "command": "/absolute/path/to/Mailbox-Boy-With-Jev/bin/mailboxboy",
+    "mailbox-labeler": {
+      "command": "/absolute/path/to/Mailbox-Labeler/bin/mailbox-labeler",
       "args": ["mcp"]
     }
   }
 }
 ```
 
-> Put your `.env` in `~/.config/mailboxboy/.env` (or set `MAILBOXBOY_CONFIG_DIR`) so credentials stay outside the MCP JSON config.
+> Put your `.env` in `~/.config/mailbox-labeler/.env` (or set `MAILBOX_LABELER_CONFIG_DIR`) so credentials stay outside the MCP JSON config.
 
 #### Exposed MCP Tools
 
@@ -105,7 +105,7 @@ For the complete agent contract, CLI `--json` schemas, and tuning knobs, read **
 
 ```mermaid
 flowchart LR
-  agent["AI Agent / MCP / Skill"] -->|stdio MCP or --json CLI| app["MailboxBoy (Go)"]
+  agent["AI Agent / MCP / Skill"] -->|stdio MCP or --json CLI| app["Mailbox-Labeler (Go)"]
   mb["IMAP / Gmail API"] -->|BODY.PEEK FetchBatch| parse["Charset + HTML DOM + email.auth"]
   parse --> req["Compact 5Q / Full 13Q + JSON Schema"]
   req --> model["Decision / System One API (/v1/decisions or /v1/systemone)"]
@@ -134,14 +134,14 @@ cp .env.example .env
 make check
 make build
 
-./bin/mailboxboy labels init
-./bin/mailboxboy safety spam dump off
-./bin/mailboxboy safety fraud dump off
-./bin/mailboxboy status --json
-./bin/mailboxboy sync --max 20 --json            # safe dry-run
-./bin/mailboxboy labels ensure
-./bin/mailboxboy sync --since 7d --apply --json  # resumable backfill
-./bin/mailboxboy serve                           # continuous daemon (:8080 + IMAP IDLE)
+./bin/mailbox-labeler labels init
+./bin/mailbox-labeler safety spam dump off
+./bin/mailbox-labeler safety fraud dump off
+./bin/mailbox-labeler status --json
+./bin/mailbox-labeler sync --max 20 --json            # safe dry-run
+./bin/mailbox-labeler labels ensure
+./bin/mailbox-labeler sync --since 7d --apply --json  # resumable backfill
+./bin/mailbox-labeler serve                           # continuous daemon (:8080 + IMAP IDLE)
 ```
 
 ### Docker Compose
@@ -154,14 +154,14 @@ See [`docs/deploy.md`](docs/deploy.md) for host volume layout (`./config`, `./da
 ## 📁 Project Structure
 
 ```text
-Mailbox-Boy-With-Jev/
+Mailbox-Labeler/
 ├── AGENTS.md                         # Auto-discovered rules & entrypoints for coding agents
 ├── Makefile                          # build, test, test-race, vet, fmt, check
 ├── skills/
-│   └── mailboxboy/
+│   └── mailbox-labeler/
 │       ├── SKILL.md                  # Installable Agent Skill definition
 │       └── references/mcp-tools.md   # MCP server config & tool schemas
-├── cmd/mailboxboy/                   # CLI commands, serve daemon, and built-in MCP server
+├── cmd/mailbox-labeler/                   # CLI commands, serve daemon, and built-in MCP server
 ├── internal/
 │   ├── mailbox/                      # Provider-agnostic mailbox & batch interfaces
 │   ├── imapx/                        # IMAP client, batch fetch/apply, RFC 2971 ID, IDLE
@@ -189,7 +189,7 @@ Mailbox-Boy-With-Jev/
 
 - **Self-Hostable / Local-Capable:** Pointing `DECISION_ENDPOINT` at a self-hosted local Decision / System One endpoint keeps all email content on your own machine.
 - **Zero Secret Commits:** `.env`, `credentials.json`, `token.json`, and `mailbox.db` are strictly gitignored and excluded from Docker images.
-- **Non-Destructive by Design:** MailboxBoy has no send or delete APIs, preserves unread status via `BODY.PEEK[]`, and defaults MCP/CLI sync calls to dry-run (`apply=false`).
+- **Non-Destructive by Design:** Mailbox-Labeler has no send or delete APIs, preserves unread status via `BODY.PEEK[]`, and defaults MCP/CLI sync calls to dry-run (`apply=false`).
 
 ## 📄 License
 

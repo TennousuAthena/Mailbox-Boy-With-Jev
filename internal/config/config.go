@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	AppName         = "mailboxboy"
+	AppName         = "mailbox-labeler"
 	TaxonomyFile    = "taxonomy.yaml"
 	CredentialsFile = "credentials.json"
 	TokenFile       = "token.json"
@@ -33,10 +33,10 @@ const (
 )
 
 // PackMode returns the question-pack strategy:
-// "compact" (default: 5 questions using a single `choice` pass for life categories, ~4x faster on Instant models)
+// "compact" (default: 5 questions using a single `choice` pass for life categories, ~4x faster)
 // or "full" (13 independent `noul`/`score` questions with full state.taxonomy).
 func PackMode() string {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("MAILBOXBOY_PACK_MODE"))) {
+	switch strings.ToLower(EnvFirst("MAILBOX_LABELER_PACK_MODE", "MAILBOXBOY_PACK_MODE")) {
 	case PackModeFull, "noul":
 		return PackModeFull
 	default:
@@ -46,7 +46,7 @@ func PackMode() string {
 
 // Concurrency returns the number of parallel classification workers in sync (default 8).
 func Concurrency() int {
-	raw := strings.TrimSpace(os.Getenv("MAILBOXBOY_CONCURRENCY"))
+	raw := EnvFirst("MAILBOX_LABELER_CONCURRENCY", "MAILBOXBOY_CONCURRENCY")
 	if raw == "" {
 		return 8
 	}
@@ -63,7 +63,7 @@ func Concurrency() int {
 // BodyMode returns the configured email body rendering mode:
 // "rendered" (default, HTML DOM rendered to clean text), "text" (plain-first), or "raw_html".
 func BodyMode() string {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("MAILBOXBOY_BODY_MODE"))) {
+	switch strings.ToLower(EnvFirst("MAILBOX_LABELER_BODY_MODE", "MAILBOXBOY_BODY_MODE")) {
 	case BodyModeText, "plain":
 		return BodyModeText
 	case BodyModeRawHTML, "html", "raw-html":
@@ -75,7 +75,7 @@ func BodyMode() string {
 
 // BodyMaxChars returns the character budget for email body_text (default 3000, max 12000).
 func BodyMaxChars() int {
-	raw := strings.TrimSpace(os.Getenv("MAILBOXBOY_BODY_MAX_CHARS"))
+	raw := EnvFirst("MAILBOX_LABELER_BODY_MAX_CHARS", "MAILBOXBOY_BODY_MAX_CHARS")
 	if raw == "" {
 		return 3000
 	}
@@ -92,7 +92,7 @@ func BodyMaxChars() int {
 // IncludeAuth reports whether parsed email authentication / relay / link-domain
 // signals should be included in state.email.auth (default true).
 func IncludeAuth() bool {
-	raw := strings.TrimSpace(os.Getenv("MAILBOXBOY_INCLUDE_AUTH"))
+	raw := EnvFirst("MAILBOX_LABELER_INCLUDE_AUTH", "MAILBOXBOY_INCLUDE_AUTH")
 	if raw == "" {
 		return true
 	}
@@ -111,16 +111,16 @@ type IMAPConfig struct {
 	Inbox       string // default INBOX
 	SpamMailbox string // optional; auto-discovered via \Junk when empty
 	LabelMode   string // auto (default), copy, move
-	LabelPrefix string // optional folder prefix (e.g. "Labels/" or "MailboxBoy/")
+	LabelPrefix string // optional folder prefix (e.g. "Labels/" or "Mailbox-Labeler/")
 	Idle        bool   // default true in serve
 }
 
 // ResolveMode determines the active mailbox backend mode ("standalone" or "imap").
-// Precedence: explicit flag > MAILBOXBOY_MODE env > auto-detection (imap if IMAP_HOST or IMAP_USER is set, else standalone).
+// Precedence: explicit flag > MAILBOX_LABELER_MODE (or legacy MAILBOXBOY_MODE) env > auto-detection (imap if IMAP_HOST or IMAP_USER is set, else standalone).
 func ResolveMode(explicit string) (string, error) {
 	raw := strings.ToLower(strings.TrimSpace(explicit))
 	if raw == "" {
-		raw = strings.ToLower(strings.TrimSpace(os.Getenv("MAILBOXBOY_MODE")))
+		raw = strings.ToLower(EnvFirst("MAILBOX_LABELER_MODE", "MAILBOXBOY_MODE"))
 	}
 	switch raw {
 	case "", ModeAuto:
@@ -202,7 +202,7 @@ func (c IMAPConfig) Validate() error {
 }
 
 func ConfigDir() string {
-	if dir := os.Getenv("MAILBOXBOY_CONFIG_DIR"); dir != "" {
+	if dir := EnvFirst("MAILBOX_LABELER_CONFIG_DIR", "MAILBOXBOY_CONFIG_DIR"); dir != "" {
 		return dir
 	}
 	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
@@ -216,7 +216,7 @@ func ConfigDir() string {
 }
 
 func DataDir() string {
-	if dir := os.Getenv("MAILBOXBOY_DATA_DIR"); dir != "" {
+	if dir := EnvFirst("MAILBOX_LABELER_DATA_DIR", "MAILBOXBOY_DATA_DIR"); dir != "" {
 		return dir
 	}
 	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
@@ -241,15 +241,33 @@ func EnsureDirs() error {
 	return os.MkdirAll(DataDir(), 0o700)
 }
 
+// EnvFirst returns the first non-empty trimmed environment variable from keys.
+func EnvFirst(keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 func EnvOr(key, fallback string) string {
-	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+	return EnvOrAny(fallback, key)
+}
+
+func EnvOrAny(fallback string, keys ...string) string {
+	if v := EnvFirst(keys...); v != "" {
 		return v
 	}
 	return fallback
 }
 
 func EnvDuration(key string, fallback time.Duration) time.Duration {
-	raw := strings.TrimSpace(os.Getenv(key))
+	return EnvDurationAny(fallback, key)
+}
+
+func EnvDurationAny(fallback time.Duration, keys ...string) time.Duration {
+	raw := EnvFirst(keys...)
 	if raw == "" {
 		return fallback
 	}

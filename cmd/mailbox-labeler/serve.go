@@ -14,10 +14,10 @@ import (
 	"syscall"
 	"time"
 
-	"mailboxboy/internal/config"
-	"mailboxboy/internal/gmailx"
-	"mailboxboy/internal/mailbox"
-	"mailboxboy/internal/typesafe"
+	"mailbox-labeler/internal/config"
+	"mailbox-labeler/internal/gmailx"
+	"mailbox-labeler/internal/mailbox"
+	"mailbox-labeler/internal/typesafe"
 )
 
 type serveOpts struct {
@@ -34,13 +34,13 @@ type serveOpts struct {
 func parseServeArgs(args []string) (serveOpts, error) {
 	imapCfg := config.LoadIMAPConfig()
 	o := serveOpts{
-		mode:   strings.TrimSpace(os.Getenv("MAILBOXBOY_MODE")),
-		listen: config.EnvOr("MAILBOXBOY_LISTEN", ":8080"),
-		poll:   config.EnvDuration("MAILBOXBOY_POLL", 5*time.Second),
+		mode:   config.EnvFirst("MAILBOX_LABELER_MODE", "MAILBOXBOY_MODE"),
+		listen: config.EnvOrAny(":8080", "MAILBOX_LABELER_LISTEN", "MAILBOXBOY_LISTEN"),
+		poll:   config.EnvDurationAny(5*time.Second, "MAILBOX_LABELER_POLL", "MAILBOXBOY_POLL"),
 		apply:  true,
 		max:    50,
 		topic:  strings.TrimSpace(os.Getenv("GMAIL_PUBSUB_TOPIC")),
-		token:  strings.TrimSpace(os.Getenv("MAILBOXBOY_WEBHOOK_TOKEN")),
+		token:  config.EnvFirst("MAILBOX_LABELER_WEBHOOK_TOKEN", "MAILBOXBOY_WEBHOOK_TOKEN"),
 		idle:   imapCfg.Idle,
 	}
 	if raw, rest, ok := flagVal(args, "--mode"); ok {
@@ -159,7 +159,7 @@ func cmdServe(ctx context.Context, explicitMode string, args []string) error {
 	httpSrv := &http.Server{Addr: opts.listen, Handler: mux}
 	errCh := make(chan error, 1)
 	go func() {
-		fmt.Fprintf(os.Stderr, "mailboxboy serve mode=%s strategy=%s listen=%s poll=%s apply=%v topic=%q idle=%v\n",
+		fmt.Fprintf(os.Stderr, "mailbox-labeler serve mode=%s strategy=%s listen=%s poll=%s apply=%v topic=%q idle=%v\n",
 			info.Mode, info.Strategy, opts.listen, opts.poll, opts.apply, opts.topic, opts.idle)
 		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			errCh <- err
@@ -299,7 +299,7 @@ func (s *liveServer) authorized(r *http.Request) bool {
 	if r.URL.Query().Get("token") == want {
 		return true
 	}
-	if r.Header.Get("X-MailboxBoy-Token") == want {
+	if r.Header.Get("X-Mailbox-Labeler-Token") == want || r.Header.Get("X-MailboxBoy-Token") == want {
 		return true
 	}
 	auth := r.Header.Get("Authorization")

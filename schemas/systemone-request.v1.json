@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://mailboxboy.dev/schemas/systemone-request.v1.json",
-  "title": "TypeSafe SystemOne request (MailboxBoy)",
+  "$id": "https://mailbox-labeler.dev/schemas/systemone-request.v1.json",
+  "title": "Decision / System One request (Mailbox-Labeler)",
   "type": "object",
   "additionalProperties": false,
   "required": ["model", "state", "questions"],
@@ -11,7 +11,7 @@
       "minLength": 1
     },
     "state": {
-      "$ref": "https://mailboxboy.dev/schemas/mailboxboy-state.v1.json"
+      "$ref": "https://mailbox-labeler.dev/schemas/mailbox-labeler-state.v1.json"
     },
     "questions": {
       "type": "object",

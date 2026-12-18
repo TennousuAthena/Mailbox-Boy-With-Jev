@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"strings"
 
-	"mailboxboy/internal/config"
-	"mailboxboy/internal/mail"
-	"mailboxboy/internal/taxonomy"
-	"mailboxboy/internal/typesafe"
+	"mailbox-labeler/internal/config"
+	"mailbox-labeler/internal/mail"
+	"mailbox-labeler/internal/taxonomy"
+	"mailbox-labeler/internal/typesafe"
 )
 
 const (

@@ -20,9 +20,9 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 
-	"mailboxboy/internal/config"
-	"mailboxboy/internal/mail"
-	"mailboxboy/internal/mailbox"
+	"mailbox-labeler/internal/config"
+	"mailbox-labeler/internal/mail"
+	"mailbox-labeler/internal/mailbox"
 )
 
 const capGmailExt imap.Cap = "X-GM-EXT-1"
@@ -341,9 +341,9 @@ func dialRaw(ctx context.Context, cfg config.IMAPConfig, opts *imapclient.Option
 	// Send RFC 2971 ID when supported — required by NetEase 163/126/yeah.net before SELECT.
 	if caps.Has(imap.CapID) && idWrap != nil {
 		_, _ = ic.ID(&imap.IDData{
-			Name:    "MailboxBoy",
+			Name:    "Mailbox-Labeler",
 			Version: "1.0",
-			Vendor:  "MailboxBoy",
+			Vendor:  "Mailbox-Labeler",
 		}).Wait()
 	}
 	if idWrap != nil {
@@ -1728,7 +1728,7 @@ func (c *Client) StripLabelWhere(ctx context.Context, removeName, amongName stri
 
 		// On Gmail (X-GM-EXT-1), strip labels via `UID STORE -X-GM-LABELS.SILENT`
 		// (matching conditional strips by native `X-GM-MSGID`). This works even for
-		// labels applied outside MailboxBoy and NEVER sets \Deleted or runs EXPUNGE,
+		// labels applied outside Mailbox-Labeler and NEVER sets \Deleted or runs EXPUNGE,
 		// preventing permanent deletion when All Mail is hidden from IMAP.
 		if c.caps.Has(capGmailExt) {
 			uidValidity, removedUIDs, err := c.stripGmailLabelLocked(ctx, removeBox, amongBox)

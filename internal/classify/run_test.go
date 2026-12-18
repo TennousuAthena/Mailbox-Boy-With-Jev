@@ -8,11 +8,11 @@ import (
 	"os"
 	"testing"
 
-	"mailboxboy/configs"
-	"mailboxboy/internal/classify"
-	"mailboxboy/internal/mail"
-	"mailboxboy/internal/taxonomy"
-	"mailboxboy/internal/typesafe"
+	"mailbox-labeler/configs"
+	"mailbox-labeler/internal/classify"
+	"mailbox-labeler/internal/mail"
+	"mailbox-labeler/internal/taxonomy"
+	"mailbox-labeler/internal/typesafe"
 )
 
 func TestRunWithFakeJev(t *testing.T) {

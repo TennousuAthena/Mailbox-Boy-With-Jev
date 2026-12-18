@@ -21,8 +21,8 @@ import (
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/option"
 
-	"mailboxboy/internal/config"
-	"mailboxboy/internal/mail"
+	"mailbox-labeler/internal/config"
+	"mailbox-labeler/internal/mail"
 )
 
 type Client struct {
@@ -89,7 +89,7 @@ func AuthFromWeb(ctx context.Context, cfg *oauth2.Config) (*oauth2.Token, error)
 			http.Error(w, "missing code", http.StatusBadRequest)
 			return
 		}
-		fmt.Fprint(w, "MailboxBoy is authorized. You can close this tab.")
+		fmt.Fprint(w, "Mailbox-Labeler is authorized. You can close this tab.")
 		codeCh <- code
 	})
 	srv := &http.Server{Handler: mux}
@@ -120,7 +120,7 @@ func New(ctx context.Context) (*Client, error) {
 	path := config.TokenPath()
 	tok, err := TokenFromFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("gmail token missing; run mailboxboy auth: %w", err)
+		return nil, fmt.Errorf("gmail token missing; run mailbox-labeler auth: %w", err)
 	}
 	httpClient := oauth2.NewClient(ctx, &savingTokenSource{
 		src:  oauthCfg.TokenSource(ctx, tok),

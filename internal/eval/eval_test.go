@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"mailboxboy/internal/eval"
+	"mailbox-labeler/internal/eval"
 )
 
 func TestLoadGolden(t *testing.T) {

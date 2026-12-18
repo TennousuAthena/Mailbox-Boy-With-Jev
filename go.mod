@@ -1,4 +1,4 @@
-module mailboxboy
+module mailbox-labeler
 
 go 1.24
 

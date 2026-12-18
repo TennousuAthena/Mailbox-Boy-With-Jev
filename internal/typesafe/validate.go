@@ -8,7 +8,7 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
-	"mailboxboy/schemas"
+	"mailbox-labeler/schemas"
 )
 
 type schemaSet struct {
@@ -27,7 +27,7 @@ func loadSchemas() error {
 	schemasOnce.Do(func() {
 		compiler := jsonschema.NewCompiler()
 		for _, name := range []string{
-			"mailboxboy-state.v1.json",
+			"mailbox-labeler-state.v1.json",
 			"systemone-request.v1.json",
 			"systemone-response.v1.json",
 		} {
@@ -41,22 +41,22 @@ func loadSchemas() error {
 				schemasErr = fmt.Errorf("parse %s: %w", name, err)
 				return
 			}
-			id := "https://mailboxboy.dev/schemas/" + name
+			id := "https://mailbox-labeler.dev/schemas/" + name
 			if err := compiler.AddResource(id, doc); err != nil {
 				schemasErr = fmt.Errorf("add %s: %w", name, err)
 				return
 			}
 		}
 		var err error
-		if compiled.state, err = compiler.Compile("https://mailboxboy.dev/schemas/mailboxboy-state.v1.json"); err != nil {
+		if compiled.state, err = compiler.Compile("https://mailbox-labeler.dev/schemas/mailbox-labeler-state.v1.json"); err != nil {
 			schemasErr = fmt.Errorf("compile state schema: %w", err)
 			return
 		}
-		if compiled.request, err = compiler.Compile("https://mailboxboy.dev/schemas/systemone-request.v1.json"); err != nil {
+		if compiled.request, err = compiler.Compile("https://mailbox-labeler.dev/schemas/systemone-request.v1.json"); err != nil {
 			schemasErr = fmt.Errorf("compile request schema: %w", err)
 			return
 		}
-		if compiled.response, err = compiler.Compile("https://mailboxboy.dev/schemas/systemone-response.v1.json"); err != nil {
+		if compiled.response, err = compiler.Compile("https://mailbox-labeler.dev/schemas/systemone-response.v1.json"); err != nil {
 			schemasErr = fmt.Errorf("compile response schema: %w", err)
 			return
 		}
@@ -89,7 +89,7 @@ func ValidateState(state State) error {
 	if err := loadSchemas(); err != nil {
 		return err
 	}
-	return validateJSON(compiled.state, state, "mailboxboy state schema")
+	return validateJSON(compiled.state, state, "mailbox-labeler state schema")
 }
 
 func validateJSON(schema *jsonschema.Schema, v any, label string) error {

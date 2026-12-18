@@ -5,15 +5,16 @@ import (
 	"strings"
 	"testing"
 
-	"mailboxboy/configs"
-	"mailboxboy/internal/classify"
-	"mailboxboy/internal/mail"
-	"mailboxboy/internal/taxonomy"
-	"mailboxboy/internal/typesafe"
+	"mailbox-labeler/configs"
+	"mailbox-labeler/internal/classify"
+	"mailbox-labeler/internal/mail"
+	"mailbox-labeler/internal/taxonomy"
+	"mailbox-labeler/internal/typesafe"
 )
 
 func TestBuildRequestDefaultTaxonomyValidates(t *testing.T) {
-	t.Setenv("MAILBOXBOY_PACK_MODE", "full")
+	t.Setenv("MAILBOX_LABELER_PACK_MODE", "full")
+	t.Setenv("MAILBOXBOY_PACK_MODE", "")
 	doc, err := taxonomy.Parse(configs.DefaultTaxonomy)
 	if err != nil {
 		t.Fatal(err)
@@ -71,7 +72,8 @@ func TestDisabledSafetyOmitsQuestions(t *testing.T) {
 }
 
 func TestCustomLabelDescriptionIsInState(t *testing.T) {
-	t.Setenv("MAILBOXBOY_PACK_MODE", "full")
+	t.Setenv("MAILBOX_LABELER_PACK_MODE", "full")
+	t.Setenv("MAILBOXBOY_PACK_MODE", "")
 	doc, err := taxonomy.Parse(configs.DefaultTaxonomy)
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +99,8 @@ func TestCustomLabelDescriptionIsInState(t *testing.T) {
 }
 
 func TestBuildRequestCompactChoicePack(t *testing.T) {
-	t.Setenv("MAILBOXBOY_PACK_MODE", "compact")
+	t.Setenv("MAILBOX_LABELER_PACK_MODE", "compact")
+	t.Setenv("MAILBOXBOY_PACK_MODE", "")
 	doc, err := taxonomy.Parse(configs.DefaultTaxonomy)
 	if err != nil {
 		t.Fatal(err)

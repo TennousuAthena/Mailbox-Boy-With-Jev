@@ -13,13 +13,17 @@ import (
 )
 
 func TestParseServeArgsDefaults(t *testing.T) {
+	t.Setenv("MAILBOX_LABELER_MODE", "")
 	t.Setenv("MAILBOXBOY_MODE", "")
 	t.Setenv("IMAP_HOST", "")
 	t.Setenv("IMAP_USER", "")
 	t.Setenv("IMAP_IDLE", "")
+	t.Setenv("MAILBOX_LABELER_LISTEN", "")
 	t.Setenv("MAILBOXBOY_LISTEN", "")
+	t.Setenv("MAILBOX_LABELER_POLL", "")
 	t.Setenv("MAILBOXBOY_POLL", "")
 	t.Setenv("GMAIL_PUBSUB_TOPIC", "")
+	t.Setenv("MAILBOX_LABELER_WEBHOOK_TOKEN", "")
 	t.Setenv("MAILBOXBOY_WEBHOOK_TOKEN", "")
 	o, err := parseServeArgs(nil)
 	if err != nil {
@@ -31,6 +35,7 @@ func TestParseServeArgsDefaults(t *testing.T) {
 }
 
 func TestParseServeArgsFlags(t *testing.T) {
+	t.Setenv("MAILBOX_LABELER_MODE", "")
 	t.Setenv("MAILBOXBOY_MODE", "")
 	t.Setenv("IMAP_HOST", "")
 	t.Setenv("IMAP_USER", "")
@@ -255,8 +260,9 @@ func TestCmdServeFailsFastWhenDecisionEndpointRequired(t *testing.T) {
 	t.Setenv("DECISION_ENDPOINT", "")
 	t.Setenv("STARTLUX_ENDPOINT", "")
 	t.Setenv("TYPESAFE_ENDPOINT", "")
-	t.Setenv("MAILBOXBOY_REQUIRE_DECISION_ENDPOINT", "true")
-	t.Setenv("MAILBOXBOY_MODE", "imap")
+	t.Setenv("MAILBOX_LABELER_REQUIRE_DECISION_ENDPOINT", "true")
+	t.Setenv("MAILBOXBOY_REQUIRE_DECISION_ENDPOINT", "")
+	t.Setenv("MAILBOX_LABELER_MODE", "imap")
 
 	err := cmdServe(context.Background(), "", nil)
 	if err == nil {

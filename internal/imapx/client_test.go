@@ -17,12 +17,12 @@ import (
 	"github.com/emersion/go-imap/v2/imapserver"
 	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
 
-	"mailboxboy/configs"
-	"mailboxboy/internal/config"
-	"mailboxboy/internal/mailbox"
-	"mailboxboy/internal/policy"
-	"mailboxboy/internal/taxonomy"
-	"mailboxboy/internal/typesafe"
+	"mailbox-labeler/configs"
+	"mailbox-labeler/internal/config"
+	"mailbox-labeler/internal/mailbox"
+	"mailbox-labeler/internal/policy"
+	"mailbox-labeler/internal/taxonomy"
+	"mailbox-labeler/internal/typesafe"
 )
 
 type testIMAPEnv struct {
@@ -335,7 +335,7 @@ func TestIMAPMoveMode(t *testing.T) {
 		TLSMode:     "insecure",
 		Inbox:       "INBOX",
 		LabelMode:   "move",
-		LabelPrefix: "MailboxBoy/",
+		LabelPrefix: "Mailbox-Labeler/",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -354,8 +354,8 @@ func TestIMAPMoveMode(t *testing.T) {
 	if n := env.countMessages(t, "INBOX"); n != 0 {
 		t.Fatalf("INBOX count after move = %d, want 0", n)
 	}
-	if n := env.countMessages(t, "MailboxBoy/金融"); n != 1 {
-		t.Fatalf("MailboxBoy/金融 count = %d, want 1", n)
+	if n := env.countMessages(t, "Mailbox-Labeler/金融"); n != 1 {
+		t.Fatalf("Mailbox-Labeler/金融 count = %d, want 1", n)
 	}
 	if n, err := c.StripLabelWhere(ctx, "金融", ""); err != nil || n != 1 {
 		t.Fatalf("strip moved message = %d, %v", n, err)
@@ -363,7 +363,7 @@ func TestIMAPMoveMode(t *testing.T) {
 	if n := env.countMessages(t, "INBOX"); n != 1 {
 		t.Fatalf("INBOX count after strip = %d, want 1", n)
 	}
-	if n := env.countMessages(t, "MailboxBoy/金融"); n != 0 {
+	if n := env.countMessages(t, "Mailbox-Labeler/金融"); n != 0 {
 		t.Fatalf("category count after strip = %d, want 0", n)
 	}
 	ids, _, err = c.ListRecentIDs(ctx, 10)
@@ -1005,7 +1005,7 @@ func TestIMAPConditionalStripDoesNotDeleteMovedIdenticalDelivery(t *testing.T) {
 	if err != nil || len(ids) != 2 {
 		t.Fatalf("ListRecentIDs = %v, %v", ids, err)
 	}
-	// Apply Review to delivery A via MailboxBoy (tracked).
+	// Apply Review to delivery A via Mailbox-Labeler (tracked).
 	var idA string
 	for _, id := range ids {
 		if _, _, u, _ := ParseMessageID(id); u == uidA {

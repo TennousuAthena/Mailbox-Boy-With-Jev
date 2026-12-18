@@ -1,6 +1,6 @@
 # Deploy
 
-MailboxBoy is meant to run as a single Compose service on a machine you control. The image contains **only the binary**. Taxonomy, credentials, optional OAuth tokens, and SQLite stay on the host.
+Mailbox-Labeler is meant to run as a single Compose service on a machine you control. The image contains **only the binary**. Taxonomy, credentials, optional OAuth tokens, and SQLite stay on the host.
 
 ## What to copy
 
@@ -8,9 +8,9 @@ Never bake these into the image or commit them:
 
 | Host file | Role |
 | --- | --- |
-| `.env` | `MAILBOXBOY_MODE=imap`, `IMAP_HOST`, `IMAP_USER`, `IMAP_PASS`, `DECISION_ENDPOINT`, `DECISION_MODEL`, and optional `DECISION_API_KEY` |
+| `.env` | `MAILBOX_LABELER_MODE=imap`, `IMAP_HOST`, `IMAP_USER`, `IMAP_PASS`, `DECISION_ENDPOINT`, `DECISION_MODEL`, and optional `DECISION_API_KEY` |
 | `config/credentials.json` | Standalone mode only: Gmail Desktop OAuth client |
-| `config/token.json` | Standalone mode only: User refresh token (`mailboxboy --mode standalone auth`) |
+| `config/token.json` | Standalone mode only: User refresh token (`mailbox-labeler --mode standalone auth`) |
 | `config/taxonomy.yaml` | Categories |
 | `data/mailbox.db` | Optional; keeps sync cursor and review rows |
 
@@ -18,10 +18,10 @@ In **IMAP mode**, no browser OAuth step or `credentials.json`/`token.json` is ne
 
 ## Layout on the server
 
-Example layout on a Linux host: `user@host:~/App/MailboxBoy`.
+Example layout on a Linux host: `user@host:~/App/Mailbox-Labeler`.
 
 ```text
-MailboxBoy/
+Mailbox-Labeler/
   Dockerfile
   docker-compose.yml
   .env                 # gitignored
@@ -35,9 +35,9 @@ MailboxBoy/
 
 `docker-compose.yml` mounts `./config` → `/config` and `./data` → `/data`, and sets:
 
-- `MAILBOXBOY_LISTEN=:8080`
-- `MAILBOXBOY_POLL=5s`
-- `MAILBOXBOY_REQUIRE_DECISION_ENDPOINT=true` (fails fast before serving `/healthz` unless `.env` sets `DECISION_ENDPOINT`, `STARTLUX_ENDPOINT`, or `TYPESAFE_ENDPOINT`)
+- `MAILBOX_LABELER_LISTEN=:8080`
+- `MAILBOX_LABELER_POLL=5s`
+- `MAILBOX_LABELER_REQUIRE_DECISION_ENDPOINT=true` (fails fast before serving `/healthz` unless `.env` sets `DECISION_ENDPOINT`, `STARTLUX_ENDPOINT`, or `TYPESAFE_ENDPOINT`)
 - `TZ=${TZ:-UTC}`
 - `restart: unless-stopped`
 
@@ -52,19 +52,19 @@ On the laptop (after `auth` + `labels init`):
 ```bash
 mkdir -p config data
 cp .env.example .env   # then edit
-cp ~/.config/mailboxboy/{credentials.json,token.json,taxonomy.yaml} ./config/
-cp ~/.local/share/mailboxboy/mailbox.db ./data/   # optional (stop local mailboxboy first)
+cp ~/.config/mailbox-labeler/{credentials.json,token.json,taxonomy.yaml} ./config/
+cp ~/.local/share/mailbox-labeler/mailbox.db ./data/   # optional (stop local mailbox-labeler first)
 
-rsync -az --exclude '.git' --exclude '.env' ./ user@server:~/App/MailboxBoy/
-rsync -az .env user@server:~/App/MailboxBoy/.env
-rsync -az config/ user@server:~/App/MailboxBoy/config/
-rsync -az data/ user@server:~/App/MailboxBoy/data/
+rsync -az --exclude '.git' --exclude '.env' ./ user@server:~/App/Mailbox-Labeler/
+rsync -az .env user@server:~/App/Mailbox-Labeler/.env
+rsync -az config/ user@server:~/App/Mailbox-Labeler/config/
+rsync -az data/ user@server:~/App/Mailbox-Labeler/data/
 ```
 
 On the server:
 
 ```bash
-cd ~/App/MailboxBoy
+cd ~/App/Mailbox-Labeler
 chmod 700 config data
 chmod 600 config/token.json config/credentials.json .env
 docker compose up -d --build
@@ -91,7 +91,7 @@ Kick without waiting for the poll:
 curl -X POST http://127.0.0.1:8080/hooks/sync
 ```
 
-With `MAILBOXBOY_WEBHOOK_TOKEN`:
+With `MAILBOX_LABELER_WEBHOOK_TOKEN`:
 
 ```bash
 curl -X POST "http://127.0.0.1:8080/hooks/sync?token=YOUR_TOKEN"
@@ -101,12 +101,12 @@ curl -X POST "http://127.0.0.1:8080/hooks/sync?token=YOUR_TOKEN"
 
 Gmail cannot POST to an arbitrary URL. Instant push requires Google Cloud Pub/Sub:
 
-1. Create topic `gmail-mailboxboy`.
+1. Create topic `gmail-mailbox-labeler`.
 2. Grant `gmail-api-push@system.gserviceaccount.com` publisher on that topic.
 3. Push-subscribe the topic to `https://your-host/hooks/gmail?token=YOUR_TOKEN` (HTTPS required).
 4. Set on the container:
-   - `GMAIL_PUBSUB_TOPIC=projects/PROJECT_ID/topics/gmail-mailboxboy`
-   - `MAILBOXBOY_WEBHOOK_TOKEN=YOUR_TOKEN`
+   - `GMAIL_PUBSUB_TOPIC=projects/PROJECT_ID/topics/gmail-mailbox-labeler`
+   - `MAILBOX_LABELER_WEBHOOK_TOKEN=YOUR_TOKEN`
 5. Restart. Logs should show `gmail watch registered; expires …` (watch is renewed daily; Gmail watches last about seven days).
 
 Polling remains the fallback. A 5s poll is enough for a personal inbox if you skip Pub/Sub.
@@ -115,8 +115,8 @@ Polling remains the fallback. A 5s poll is enough for a personal inbox if you sk
 
 ```bash
 rsync -az --exclude '.git' --exclude '.env' --exclude 'config/' --exclude 'data/' \
-  ./ user@server:~/App/MailboxBoy/
-ssh user@server 'cd ~/App/MailboxBoy && docker compose up -d --build'
+  ./ user@server:~/App/Mailbox-Labeler/
+ssh user@server 'cd ~/App/Mailbox-Labeler && docker compose up -d --build'
 ```
 
 Keep `config/` and `data/` on the server; do not `--delete` them. If upgrading from an older `docker-compose.yml` that defaulted to `host.docker.internal:8000`, make sure `.env` explicitly sets `DECISION_ENDPOINT` (or `STARTLUX_ENDPOINT`) so startup validation succeeds.
@@ -124,7 +124,7 @@ Keep `config/` and `data/` on the server; do not `--delete` them. If upgrading f
 ## Backup
 
 - `config/token.json` — re-auth if lost
-- `data/mailbox.db` — history cursor, review notes, and IMAP copy mappings. Stop MailboxBoy before copying `mailbox.db`, or take a consistent online snapshot with `sqlite3 data/mailbox.db ".backup data/mailbox.backup.db"` so no transaction is in flight.
+- `data/mailbox.db` — history cursor, review notes, and IMAP copy mappings. Stop Mailbox-Labeler before copying `mailbox.db`, or take a consistent online snapshot with `sqlite3 data/mailbox.db ".backup data/mailbox.backup.db"` so no transaction is in flight.
 - `config/taxonomy.yaml` — your category text
 
 ## Logs and failure
@@ -146,9 +146,9 @@ Common cases:
 ## Local Compose (no remote)
 
 ```bash
-export MAILBOXBOY_CONFIG="$HOME/.config/mailboxboy"
-export MAILBOXBOY_DATA="$HOME/.local/share/mailboxboy"
+export MAILBOX_LABELER_CONFIG="$HOME/.config/mailbox-labeler"
+export MAILBOX_LABELER_DATA="$HOME/.local/share/mailbox-labeler"
 docker compose up -d --build
 ```
 
-Requires Docker Engine. The image is `mailboxboy:local`.
+Requires Docker Engine. The image is `mailbox-labeler:local`.

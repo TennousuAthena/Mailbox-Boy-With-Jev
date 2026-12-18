@@ -4,20 +4,20 @@ import (
 	"fmt"
 	"strings"
 
-	"mailboxboy/internal/app"
-	"mailboxboy/internal/config"
+	"mailbox-labeler/internal/app"
+	"mailbox-labeler/internal/config"
 )
 
 func cmdSafety(args []string) error {
 	if len(args) != 2 && len(args) != 3 {
-		return fmt.Errorf("usage: mailboxboy safety spam|fraud [dump] on|off")
+		return fmt.Errorf("usage: mailbox-labeler safety spam|fraud [dump] on|off")
 	}
 	kind := strings.ToLower(args[0])
 	isDump := false
 	valArg := args[1]
 	if len(args) == 3 {
 		if strings.ToLower(args[1]) != "dump" {
-			return fmt.Errorf("usage: mailboxboy safety spam|fraud [dump] on|off")
+			return fmt.Errorf("usage: mailbox-labeler safety spam|fraud [dump] on|off")
 		}
 		isDump = true
 		valArg = args[2]

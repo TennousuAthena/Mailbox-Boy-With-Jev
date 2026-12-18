@@ -3,12 +3,12 @@ package policy_test
 import (
 	"testing"
 
-	"mailboxboy/configs"
-	"mailboxboy/internal/config"
-	"mailboxboy/internal/mail"
-	"mailboxboy/internal/policy"
-	"mailboxboy/internal/taxonomy"
-	"mailboxboy/internal/typesafe"
+	"mailbox-labeler/configs"
+	"mailbox-labeler/internal/config"
+	"mailbox-labeler/internal/mail"
+	"mailbox-labeler/internal/policy"
+	"mailbox-labeler/internal/taxonomy"
+	"mailbox-labeler/internal/typesafe"
 )
 
 func noul(v float64) typesafe.Answer {

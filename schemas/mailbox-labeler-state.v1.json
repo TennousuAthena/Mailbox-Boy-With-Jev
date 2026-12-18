@@ -1,14 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://mailboxboy.dev/schemas/mailboxboy-state.v1.json",
-  "title": "MailboxBoy state v1",
+  "$id": "https://mailbox-labeler.dev/schemas/mailbox-labeler-state.v1.json",
+  "title": "Mailbox-Labeler state v1",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "email", "owner"],
   "properties": {
     "schema_version": {
       "type": "string",
-      "const": "mailboxboy.state.v1"
+      "const": "mailbox-labeler.state.v1"
     },
     "email": {
       "type": "object",

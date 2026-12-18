@@ -6,11 +6,11 @@ import (
 	"os"
 	"path/filepath"
 
-	"mailboxboy/internal/app"
-	"mailboxboy/internal/classify"
-	"mailboxboy/internal/eval"
-	"mailboxboy/internal/mail"
-	"mailboxboy/internal/typesafe"
+	"mailbox-labeler/internal/app"
+	"mailbox-labeler/internal/classify"
+	"mailbox-labeler/internal/eval"
+	"mailbox-labeler/internal/mail"
+	"mailbox-labeler/internal/typesafe"
 )
 
 func cmdEval(ctx context.Context, args []string) error {

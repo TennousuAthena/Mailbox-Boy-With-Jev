@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://mailboxboy.dev/schemas/systemone-response.v1.json",
-  "title": "TypeSafe SystemOne response (MailboxBoy)",
+  "$id": "https://mailbox-labeler.dev/schemas/systemone-response.v1.json",
+  "title": "Decision / System One response (Mailbox-Labeler)",
   "type": "object",
   "required": ["model", "answers"],
   "properties": {

@@ -11,19 +11,19 @@ import (
 	"strings"
 	"time"
 
-	"mailboxboy/internal/app"
-	"mailboxboy/internal/classify"
-	"mailboxboy/internal/config"
-	"mailboxboy/internal/mail"
-	"mailboxboy/internal/mailbox"
-	"mailboxboy/internal/policy"
-	"mailboxboy/internal/store"
-	"mailboxboy/internal/taxonomy"
-	"mailboxboy/internal/typesafe"
+	"mailbox-labeler/internal/app"
+	"mailbox-labeler/internal/classify"
+	"mailbox-labeler/internal/config"
+	"mailbox-labeler/internal/mail"
+	"mailbox-labeler/internal/mailbox"
+	"mailbox-labeler/internal/policy"
+	"mailbox-labeler/internal/store"
+	"mailbox-labeler/internal/taxonomy"
+	"mailbox-labeler/internal/typesafe"
 )
 
 const (
-	mcpServerName    = "mailboxboy"
+	mcpServerName    = "mailbox-labeler"
 	mcpServerVersion = "1.0.0"
 	mcpDefaultProto  = "2024-11-05"
 )
@@ -344,7 +344,7 @@ func serveMCP(ctx context.Context, defaultMode string, in io.Reader, out io.Writ
 							"name":    mcpServerName,
 							"version": mcpServerVersion,
 						},
-						"instructions": "MailboxBoy classifies and organizes personal email using any Decision / System One compatible endpoint. Never send or delete email. Run sync/classify with apply=false (dry-run) first and confirm with the user before enabling apply=true or dump_to_gmail_spam.",
+						"instructions": "Mailbox-Labeler classifies and organizes personal email using any Decision / System One compatible endpoint. Never send or delete email. Run sync/classify with apply=false (dry-run) first and confirm with the user before enabling apply=true or dump_to_gmail_spam.",
 					},
 				}); err != nil {
 					return err
@@ -426,7 +426,7 @@ func mcpTools() []mcpToolDef {
 	return []mcpToolDef{
 		{
 			Name:        "mailbox_status",
-			Description: "Inspect MailboxBoy configuration, mailbox backend connectivity (IMAP or standalone Gmail OAuth), Decision / System One endpoint and model, taxonomy pack version, and SQLite classification stats. Never exposes secrets.",
+			Description: "Inspect Mailbox-Labeler configuration, mailbox backend connectivity (IMAP or standalone Gmail OAuth), Decision / System One endpoint and model, taxonomy pack version, and SQLite classification stats. Never exposes secrets.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -738,9 +738,15 @@ func dispatchMCPTool(ctx context.Context, defaultMode, name string, rawArgs json
 			return nil, err
 		}
 		if args.PackMode != "" {
-			prev := os.Getenv("MAILBOXBOY_PACK_MODE")
-			_ = os.Setenv("MAILBOXBOY_PACK_MODE", args.PackMode)
-			defer func() { _ = os.Setenv("MAILBOXBOY_PACK_MODE", prev) }()
+			prev, hadPrev := os.LookupEnv("MAILBOX_LABELER_PACK_MODE")
+			_ = os.Setenv("MAILBOX_LABELER_PACK_MODE", args.PackMode)
+			defer func() {
+				if hadPrev {
+					_ = os.Setenv("MAILBOX_LABELER_PACK_MODE", prev)
+				} else {
+					_ = os.Unsetenv("MAILBOX_LABELER_PACK_MODE")
+				}
+			}()
 		}
 		var since time.Time
 		if strings.TrimSpace(args.Since) != "" {

@@ -1,10 +1,10 @@
-# MailboxBoy — Agent Operating Guide
+# Mailbox-Labeler — Agent Operating Guide
 
-> **Audience:** AI Agents, coding assistants, and MCP hosts operating MailboxBoy on a user's behalf.
+> **Audience:** AI Agents, coding assistants, and MCP hosts operating Mailbox-Labeler on a user's behalf.
 > For human-facing overview, see [README.md](../README.md) ([简体中文](../README.zh-CN.md)).
-> For the installable Skill manifest, see [skills/mailboxboy/SKILL.md](../skills/mailboxboy/SKILL.md).
+> For the installable Skill manifest, see [skills/mailbox-labeler/SKILL.md](../skills/mailbox-labeler/SKILL.md).
 
-MailboxBoy is designed to be operated by AI agents via its **built-in MCP stdio server (`mailboxboy mcp`)** or **structured CLI (`--json`)**. Humans should rarely need to touch YAML files, IMAP flags, or OAuth flows manually—the agent handles setup, dry-run validation, taxonomy tuning, and review-queue triage under strict safety invariants.
+Mailbox-Labeler is designed to be operated by AI agents via its **built-in MCP stdio server (`mailbox-labeler mcp`)** or **structured CLI (`--json`)**. Humans should rarely need to touch YAML files, IMAP flags, or OAuth flows manually—the agent handles setup, dry-run validation, taxonomy tuning, and review-queue triage under strict safety invariants.
 
 ---
 
@@ -30,7 +30,7 @@ policy.Decide (deterministic Go gate: safety first → owner veto → life label
 ```
 
 ### Hard Invariants You Can Rely On (and Must Enforce)
-1. **No Send / No Delete:** MailboxBoy never sends email and never permanently deletes messages.
+1. **No Send / No Delete:** Mailbox-Labeler never sends email and never permanently deletes messages.
 2. **Unread Preservation:** IMAP fetches always use `BODY.PEEK[]` (`\Seen` is never modified).
 3. **Deterministic Policy Ownership:** The decision model never receives raw mailbox write instructions. Go code evaluates thresholds, owner vetoes (`known_senders`, `campus_domains`), and review routing.
 4. **Resumable & Idempotent:** Every classified message is cached in SQLite under `effective_pack_version` (`<sha256[:16]>` or `<sha256[:16]>:compact`). Re-running `sync` skips already-classified messages automatically; editing `taxonomy.yaml` changes `pack_version` and selectively reclassifies on next sync.
@@ -40,11 +40,11 @@ policy.Decide (deterministic Go gate: safety first → owner veto → life label
 
 ## 2. Preflight & Setup Protocol (Step-by-Step)
 
-When asked to set up or run MailboxBoy from scratch, execute these steps in order:
+When asked to set up or run Mailbox-Labeler from scratch, execute these steps in order:
 
 ### Step 1: Build Binary
 ```bash
-go build -o ./bin/mailboxboy ./cmd/mailboxboy
+go build -o ./bin/mailbox-labeler ./cmd/mailbox-labeler
 ```
 (Or `make build`.) Confirm Go tests pass if modifying code: `make test`.
 
@@ -63,9 +63,9 @@ Default endpoint if omitted: `http://127.0.0.1:8000/v1/systemone`. Both `/v1/sys
 | Multi-label support | Native on Gmail (`X-GM-EXT-1`), `copy`/`move` elsewhere | Native Gmail labels |
 | Sync cursor | Isolated `imap_cursor:<host>:<user>:<inbox>` (`UIDVALIDITY:UID`) | `history_id` |
 
-Have the user place credentials in `.env` (in the repo working dir or `~/.config/mailboxboy/.env`):
+Have the user place credentials in `.env` (in the repo working dir or `~/.config/mailbox-labeler/.env`):
 ```dotenv
-MAILBOXBOY_MODE=imap
+MAILBOX_LABELER_MODE=imap
 IMAP_HOST=imap.gmail.com:993
 IMAP_USER=you@example.com
 IMAP_PASS=xxxx-xxxx-xxxx-xxxx
@@ -77,10 +77,10 @@ DECISION_MODEL=<your-decision-model-id>
 
 ### Step 4: Initialize Taxonomy in Safe Tag-Only Mode
 ```bash
-./bin/mailboxboy labels init
-./bin/mailboxboy safety spam dump off
-./bin/mailboxboy safety fraud dump off
-./bin/mailboxboy status --json
+./bin/mailbox-labeler labels init
+./bin/mailbox-labeler safety spam dump off
+./bin/mailbox-labeler safety fraud dump off
+./bin/mailbox-labeler status --json
 ```
 Verify from JSON output:
 - `backend_connected == true`
@@ -89,7 +89,7 @@ Verify from JSON output:
 
 ### Step 5: Dry-Run First & Inspect Quality
 ```bash
-./bin/mailboxboy sync --max 20 --json
+./bin/mailbox-labeler sync --max 20 --json
 ```
 Inspect `items` and `label_counts`:
 - Check whether any legitimate bank/campus/forwarded emails received high `fraud` scores (verify `include_auth: true` and `body_mode: "rendered"`).
@@ -98,25 +98,25 @@ Inspect `items` and `label_counts`:
 
 ### Step 6: Apply Labels & Optional Backfill / Daemon
 ```bash
-./bin/mailboxboy labels ensure
-./bin/mailboxboy sync --max 20 --apply --json
+./bin/mailbox-labeler labels ensure
+./bin/mailbox-labeler sync --max 20 --apply --json
 # Backfill recent history safely (resumable if interrupted):
-./bin/mailboxboy sync --since 7d --apply --json
+./bin/mailbox-labeler sync --since 7d --apply --json
 ```
 Only enable `safety spam dump on` / `safety fraud dump on` after the user explicitly confirms review precision.
 
 ---
 
-## 3. MCP Integration (`mailboxboy mcp`)
+## 3. MCP Integration (`mailbox-labeler mcp`)
 
-MailboxBoy ships a zero-dependency stdio JSON-RPC 2.0 MCP server.
+Mailbox-Labeler ships a zero-dependency stdio JSON-RPC 2.0 MCP server.
 
 ### Registration Snippet
 ```json
 {
   "mcpServers": {
-    "mailboxboy": {
-      "command": "/path/to/mailboxboy",
+    "mailbox-labeler": {
+      "command": "/path/to/mailbox-labeler",
       "args": ["mcp"]
     }
   }
@@ -135,7 +135,7 @@ MailboxBoy ships a zero-dependency stdio JSON-RPC 2.0 MCP server.
 | `mailbox_review_list` | Read-only | Fetch `待复核` items with spam/fraud scores and policy notes |
 | `mailbox_review_resolve` | Mutating (`apply=false` default) | Resolve review items as `accept` or `spam` |
 
-Full JSON input schemas live in [skills/mailboxboy/references/mcp-tools.md](../skills/mailboxboy/references/mcp-tools.md).
+Full JSON input schemas live in [skills/mailbox-labeler/references/mcp-tools.md](../skills/mailbox-labeler/references/mcp-tools.md).
 
 ---
 
@@ -145,12 +145,12 @@ When operating via shell instead of MCP, always prefer `--json` for deterministi
 
 | Command | Output |
 | --- | --- |
-| `mailboxboy status [--offline] --json` | `StatusReport` JSON (never prints secrets) |
-| `mailboxboy labels list --json` | `{ pack_version, effective_pack_version, safety, owner, labels }` |
-| `mailboxboy sync [--max N] [--since 7d] [--full] [--apply] --json` | `SyncSummary` JSON with counts, `label_counts`, and sample `items` |
-| `mailboxboy classify --id ID [--apply] --json` | Full email metadata, `auth`, `usage`, `answers`, and `decision` |
-| `mailboxboy review [--limit N] --json` | Array of `ReviewItem` with `spam_score`, `fraud_score`, `labels`, `notes` |
-| `mailboxboy review --id ID --accept\|--spam [--apply] --json` | Resolution receipt |
+| `mailbox-labeler status [--offline] --json` | `StatusReport` JSON (never prints secrets) |
+| `mailbox-labeler labels list --json` | `{ pack_version, effective_pack_version, safety, owner, labels }` |
+| `mailbox-labeler sync [--max N] [--since 7d] [--full] [--apply] --json` | `SyncSummary` JSON with counts, `label_counts`, and sample `items` |
+| `mailbox-labeler classify --id ID [--apply] --json` | Full email metadata, `auth`, `usage`, `answers`, and `decision` |
+| `mailbox-labeler review [--limit N] --json` | Array of `ReviewItem` with `spam_score`, `fraud_score`, `labels`, `notes` |
+| `mailbox-labeler review --id ID --accept\|--spam [--apply] --json` | Resolution receipt |
 
 Diagnostic logs always write to `stderr`; structured JSON writes cleanly to `stdout`.
 
@@ -158,11 +158,11 @@ Diagnostic logs always write to `stderr`; structured JSON writes cleanly to `std
 
 ## 5. Performance & Throughput Engineering Notes
 
-- **3-Stage IMAP Batch Pipeline:** When syncing >1 message over IMAP, MailboxBoy automatically pipelines `FetchBatch(16)` (`UID FETCH BODY.PEEK[]`) → `N` parallel classifier workers → grouped `ApplyBatch(8)` (one `UID COPY` per label on Gmail). This eliminates WAN IMAP round-trip stalls and keeps your decision backend saturated.
-- **Compact Pack vs Packing Multiple Emails:** **Compact mode (`MAILBOXBOY_PACK_MODE=compact`, default)** collapses mutually exclusive life categories into a single `choice.category` pass (5 questions instead of 13, ~4× faster) and drops redundant `snippet` when `body_text` is present. Do not concatenate multiple unrelated emails into one `state`.
+- **3-Stage IMAP Batch Pipeline:** When syncing >1 message over IMAP, Mailbox-Labeler automatically pipelines `FetchBatch(16)` (`UID FETCH BODY.PEEK[]`) → `N` parallel classifier workers → grouped `ApplyBatch(8)` (one `UID COPY` per label on Gmail). This eliminates WAN IMAP round-trip stalls and keeps your decision backend saturated.
+- **Compact Pack vs Packing Multiple Emails:** **Compact mode (`MAILBOX_LABELER_PACK_MODE=compact`, default)** collapses mutually exclusive life categories into a single `choice.category` pass (5 questions instead of 13, ~4× faster) and drops redundant `snippet` when `body_text` is present. Do not concatenate multiple unrelated emails into one `state`.
 - **Large Historical Backfills (e.g. 60+ days):**
   - Classification latency scales roughly linearly with input token count.
-  - To speed up multi-thousand-message backfills: lower `MAILBOXBOY_BODY_MAX_CHARS=1500` (~1.6× faster with minimal accuracy impact) or temporarily point `DECISION_MODEL` to a smaller/faster model, then switch back for steady-state `serve`.
+  - To speed up multi-thousand-message backfills: lower `MAILBOX_LABELER_BODY_MAX_CHARS=1500` (~1.6× faster with minimal accuracy impact) or temporarily point `DECISION_MODEL` to a smaller/faster model, then switch back for steady-state `serve`.
 
 ---
 
@@ -173,6 +173,6 @@ Diagnostic logs always write to `stderr`; structured JSON writes cleanly to `std
 | `401 Unauthorized` from decision endpoint | Set `DECISION_API_KEY` in `.env` (required when your endpoint enforces Bearer auth). |
 | `model not found` from decision endpoint | Verify available model IDs on your endpoint (e.g. `GET <base>/v1/models`) and set exact `DECISION_MODEL` in `.env`. |
 | Gmail IMAP login fails | Enable 2FA on the Google account and generate a 16-character **App Password** for `IMAP_PASS`. |
-| NetEase 163 / 126 `Unsafe Login` | Use the provider's IMAP 授权码; MailboxBoy automatically sends RFC 2971 `ID` after login. |
-| High fraud false positives on banks/forwarding | Ensure `MAILBOXBOY_INCLUDE_AUTH=true` and `MAILBOXBOY_BODY_MODE=rendered` (both default). Add trusted institutional domains to `owner.campus_domains` or `owner.known_senders`. |
-| `ErrCursorExpired` | IMAP `UIDVALIDITY` changed or Gmail `history_id` aged out; MailboxBoy automatically falls back to a recent scan. |
+| NetEase 163 / 126 `Unsafe Login` | Use the provider's IMAP 授权码; Mailbox-Labeler automatically sends RFC 2971 `ID` after login. |
+| High fraud false positives on banks/forwarding | Ensure `MAILBOX_LABELER_INCLUDE_AUTH=true` and `MAILBOX_LABELER_BODY_MODE=rendered` (both default). Add trusted institutional domains to `owner.campus_domains` or `owner.known_senders`. |
+| `ErrCursorExpired` | IMAP `UIDVALIDITY` changed or Gmail `history_id` aged out; Mailbox-Labeler automatically falls back to a recent scan. |

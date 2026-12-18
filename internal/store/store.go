@@ -10,7 +10,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"mailboxboy/internal/policy"
+	"mailbox-labeler/internal/policy"
 )
 
 type DB struct {

@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"mailboxboy/internal/app"
-	"mailboxboy/internal/config"
-	"mailboxboy/internal/mail"
-	"mailboxboy/internal/mailbox"
-	"mailboxboy/internal/store"
-	"mailboxboy/internal/typesafe"
+	"mailbox-labeler/internal/app"
+	"mailbox-labeler/internal/config"
+	"mailbox-labeler/internal/mail"
+	"mailbox-labeler/internal/mailbox"
+	"mailbox-labeler/internal/store"
+	"mailbox-labeler/internal/typesafe"
 )
 
 func TestSyncDryRunPreservesPendingLabels(t *testing.T) {
@@ -127,8 +127,8 @@ const syncTestCursorKey = "imap_cursor:test"
 func newSyncTestStore(t *testing.T) *store.DB {
 	t.Helper()
 	tmp := t.TempDir()
-	t.Setenv("MAILBOXBOY_CONFIG_DIR", tmp)
-	t.Setenv("MAILBOXBOY_DATA_DIR", tmp)
+	t.Setenv("MAILBOX_LABELER_CONFIG_DIR", tmp)
+	t.Setenv("MAILBOX_LABELER_DATA_DIR", tmp)
 	if _, err := app.InitTaxonomy(false); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,8 @@ func startSyncTestClassifier(t *testing.T, beforeResponse func()) {
 	t.Setenv("STARTLUX_API_KEY", "")
 	t.Setenv("TYPESAFE_ENDPOINT", "")
 	t.Setenv("TYPESAFE_API_KEY", "")
-	t.Setenv("MAILBOXBOY_PACK_MODE", "compact")
+	t.Setenv("MAILBOX_LABELER_PACK_MODE", "compact")
+	t.Setenv("MAILBOXBOY_PACK_MODE", "")
 }
 
 type syncTestMailbox struct {

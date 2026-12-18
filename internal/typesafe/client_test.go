@@ -72,6 +72,7 @@ func TestSystemOneRetryAndParse(t *testing.T) {
 
 func TestStartLuxLocalDefaultsAndControls(t *testing.T) {
 	t.Setenv("DECISION_ENDPOINT", "")
+	t.Setenv("MAILBOX_LABELER_REQUIRE_DECISION_ENDPOINT", "")
 	t.Setenv("MAILBOXBOY_REQUIRE_DECISION_ENDPOINT", "")
 	t.Setenv("STARTLUX_ENDPOINT", "")
 	t.Setenv("TYPESAFE_ENDPOINT", "")
@@ -210,7 +211,7 @@ func TestResolveAPIKeyScopedToEndpointNamespace(t *testing.T) {
 		for _, k := range []string{
 			"DECISION_ENDPOINT", "STARTLUX_ENDPOINT", "TYPESAFE_ENDPOINT",
 			"DECISION_API_KEY", "STARTLUX_API_KEY", "TYPESAFE_API_KEY",
-			"MAILBOXBOY_REQUIRE_DECISION_ENDPOINT",
+			"MAILBOX_LABELER_REQUIRE_DECISION_ENDPOINT", "MAILBOXBOY_REQUIRE_DECISION_ENDPOINT",
 		} {
 			t.Setenv(k, "")
 		}
@@ -350,9 +351,9 @@ func TestResolveAPIKeyScopedToEndpointNamespace(t *testing.T) {
 		}
 	})
 
-	t.Run("MAILBOXBOY_REQUIRE_DECISION_ENDPOINT fails fast when unset", func(t *testing.T) {
+	t.Run("MAILBOX_LABELER_REQUIRE_DECISION_ENDPOINT fails fast when unset", func(t *testing.T) {
 		clearEnv(t)
-		t.Setenv("MAILBOXBOY_REQUIRE_DECISION_ENDPOINT", "true")
+		t.Setenv("MAILBOX_LABELER_REQUIRE_DECISION_ENDPOINT", "true")
 		t.Setenv("DECISION_API_KEY", "unused-secret")
 
 		if _, err := NewClient(); err == nil || !strings.Contains(err.Error(), "DECISION_ENDPOINT") {

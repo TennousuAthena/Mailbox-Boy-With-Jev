@@ -12,8 +12,8 @@ import (
 	"google.golang.org/api/gmail/v1"
 	"google.golang.org/api/option"
 
-	"mailboxboy/internal/config"
-	"mailboxboy/internal/mailbox"
+	"mailbox-labeler/internal/config"
+	"mailbox-labeler/internal/mailbox"
 )
 
 func TestBackendStandaloneAdapter(t *testing.T) {

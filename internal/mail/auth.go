@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"mailboxboy/internal/typesafe"
+	"mailbox-labeler/internal/typesafe"
 )
 
 var (

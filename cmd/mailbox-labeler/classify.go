@@ -8,15 +8,15 @@ import (
 	"strings"
 	"time"
 
-	"mailboxboy/internal/app"
-	"mailboxboy/internal/classify"
-	"mailboxboy/internal/config"
-	"mailboxboy/internal/mail"
-	"mailboxboy/internal/mailbox"
-	"mailboxboy/internal/policy"
-	"mailboxboy/internal/store"
-	"mailboxboy/internal/taxonomy"
-	"mailboxboy/internal/typesafe"
+	"mailbox-labeler/internal/app"
+	"mailbox-labeler/internal/classify"
+	"mailbox-labeler/internal/config"
+	"mailbox-labeler/internal/mail"
+	"mailbox-labeler/internal/mailbox"
+	"mailbox-labeler/internal/policy"
+	"mailbox-labeler/internal/store"
+	"mailbox-labeler/internal/taxonomy"
+	"mailbox-labeler/internal/typesafe"
 )
 
 func cmdClassify(ctx context.Context, explicitMode string, args []string) error {
@@ -33,7 +33,7 @@ func cmdClassify(ctx context.Context, explicitMode string, args []string) error 
 	_, asJSON := hasFlag(args, "--json")
 	_ = args
 	if hasEML == hasID {
-		return fmt.Errorf("usage: mailboxboy classify --eml FILE | --id MSG_ID")
+		return fmt.Errorf("usage: mailbox-labeler classify --eml FILE | --id MSG_ID")
 	}
 	if apply && !hasID {
 		return fmt.Errorf("--apply requires --id")

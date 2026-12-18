@@ -9,7 +9,7 @@ import (
 	"regexp"
 	"strings"
 
-	"mailboxboy/internal/config"
+	"mailbox-labeler/internal/config"
 )
 
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)

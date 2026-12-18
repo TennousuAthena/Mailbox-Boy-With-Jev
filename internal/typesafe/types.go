@@ -5,7 +5,7 @@ import "encoding/json"
 const (
 	DefaultModel       = "startlux-decision"
 	DefaultEndpoint    = "http://127.0.0.1:8000/v1/systemone"
-	StateSchemaVersion = "mailboxboy.state.v1"
+	StateSchemaVersion = "mailbox-labeler.state.v1"
 	BodyTextMaxLength  = 12000
 	SnippetMaxLength   = 512
 )
