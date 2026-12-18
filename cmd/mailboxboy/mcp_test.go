@@ -1,0 +1,225 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapserver"
+	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
+
+	"mailboxboy/internal/typesafe"
+)
+
+func TestMCPServerEndToEnd(t *testing.T) {
+	// 1. In-memory IMAP server.
+	mem := imapmemserver.New()
+	u := imapmemserver.NewUser("agent-user@example.com", "super-secret-imap-pass")
+	if err := u.Create("INBOX", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.Create("Spam", &imap.CreateOptions{SpecialUse: []imap.MailboxAttr{imap.MailboxAttrJunk}}); err != nil {
+		t.Fatal(err)
+	}
+	rawMsg := "From: bursar@university.edu\r\n" +
+		"To: agent-user@example.com\r\n" +
+		"Message-ID: <mcp-e2e-1@university.edu>\r\n" +
+		"Subject: Tuition Reminder\r\n" +
+		"Date: Fri, 18 Dec 2026 12:00:00 +0800\r\n" +
+		"Content-Type: text/plain; charset=UTF-8\r\n\r\n" +
+		"Please submit your tuition before the deadline.\r\n"
+	if _, err := u.Append("INBOX", literalBytes{bytes.NewReader([]byte(rawMsg))}, &imap.AppendOptions{Time: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	mem.AddUser(u)
+
+	srv := imapserver.New(&imapserver.Options{
+		NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
+			return mem.NewSession(), nil, nil
+		},
+		Caps: imap.CapSet{
+			imap.CapIMAP4rev1:  {},
+			imap.CapMove:       {},
+			imap.CapUIDPlus:    {},
+			imap.CapSpecialUse: {},
+		},
+		InsecureAuth: true,
+	})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() {
+		_ = srv.Close()
+		_ = ln.Close()
+	})
+
+	// 2. Mock StartLux decision server.
+	decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req typesafe.Request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		answers := map[string]any{}
+		for qid, q := range req.Questions {
+			switch q.Type {
+			case "choice":
+				answers[qid] = map[string]any{
+					"type":          "choice",
+					"choice":        "campus",
+					"confidence":    0.92,
+					"probabilities": map[string]float64{"campus": 0.93, "other": 0.07},
+				}
+			case "score":
+				answers[qid] = map[string]any{
+					"type":          "score",
+					"score":         1.0,
+					"confidence":    0.88,
+					"legend":        map[string]string{"0": "a", "1": "b", "2": "c"},
+					"probabilities": map[string]float64{"0": 0.06, "1": 0.88, "2": 0.06},
+				}
+			default:
+				v := 0.05
+				if qid == typesafe.QuestionSafetySpam {
+					v = 0.62 // gray zone -> puts item into review queue
+				}
+				answers[qid] = map[string]any{"type": "noul", "noul": v}
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model":   "startlux-test",
+			"answers": answers,
+			"usage":   map[string]any{"input_tokens": 100, "output_tokens": 0},
+		})
+	}))
+	defer decSrv.Close()
+
+	// 3. Isolated config/data and env.
+	tmp := t.TempDir()
+	t.Setenv("MAILBOXBOY_CONFIG_DIR", tmp)
+	t.Setenv("MAILBOXBOY_DATA_DIR", tmp)
+	t.Setenv("MAILBOXBOY_MODE", "imap")
+	t.Setenv("IMAP_HOST", ln.Addr().String())
+	t.Setenv("IMAP_USER", "agent-user@example.com")
+	t.Setenv("IMAP_PASS", "super-secret-imap-pass")
+	t.Setenv("IMAP_TLS", "insecure")
+	t.Setenv("STARTLUX_ENDPOINT", decSrv.URL)
+	t.Setenv("STARTLUX_API_KEY", "super-secret-api-key")
+	t.Setenv("STARTLUX_MODEL", "startlux-test")
+
+	// 4. Drive MCP stdio session through full agent workflow.
+	requests := []string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mailbox_labels_manage","arguments":{"action":"init"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"mailbox_labels_manage","arguments":{"action":"safety","kind":"spam","dump_to_gmail_spam":false}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"mailbox_status","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"mailbox_sync","arguments":{"max":5,"apply":true}}}`,
+		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"mailbox_review_list","arguments":{"limit":10}}}`,
+	}
+
+	var out bytes.Buffer
+	if err := serveMCP(context.Background(), "", strings.NewReader(strings.Join(requests, "\n")+"\n"), &out); err != nil {
+		t.Fatalf("serveMCP: %v", err)
+	}
+
+	// Secret leakage guard: neither IMAP_PASS nor STARTLUX_API_KEY may ever appear on stdout.
+	if strings.Contains(out.String(), "super-secret-imap-pass") || strings.Contains(out.String(), "super-secret-api-key") {
+		t.Fatalf("MCP output leaked a secret:\n%s", out.String())
+	}
+
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 7 {
+		t.Fatalf("expected 7 JSON-RPC responses (notification omitted), got %d:\n%s", len(lines), out.String())
+	}
+
+	// Decode tools/list response (#2).
+	var listResp struct {
+		Result struct {
+			Tools []mcpToolDef `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(listResp.Result.Tools) != 7 {
+		t.Fatalf("expected 7 MCP tools, got %d", len(listResp.Result.Tools))
+	}
+
+	// Decode mailbox_status response (#5).
+	statusText := extractMCPToolText(t, lines[4])
+	var st StatusReport
+	if err := json.Unmarshal([]byte(statusText), &st); err != nil {
+		t.Fatalf("status json: %v\n%s", err, statusText)
+	}
+	if !st.BackendConnected || !st.DecisionAPIKeySet || st.Taxonomy == nil || st.Taxonomy.SpamDumpToSpam {
+		t.Fatalf("unexpected status: %+v", st)
+	}
+
+	// Decode mailbox_sync response (#6).
+	syncText := extractMCPToolText(t, lines[5])
+	var ss SyncSummary
+	if err := json.Unmarshal([]byte(syncText), &ss); err != nil {
+		t.Fatalf("sync json: %v\n%s", err, syncText)
+	}
+	if ss.Processed != 1 || ss.Applied != 1 || ss.Failed != 0 {
+		t.Fatalf("unexpected sync summary: %+v", ss)
+	}
+
+	// Decode mailbox_review_list response (#7) and resolve via a second call.
+	revText := extractMCPToolText(t, lines[6])
+	var rev struct {
+		Count int          `json:"count"`
+		Items []ReviewItem `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(revText), &rev); err != nil {
+		t.Fatalf("review json: %v\n%s", err, revText)
+	}
+	if rev.Count != 1 || len(rev.Items) != 1 || rev.Items[0].SpamScore == nil {
+		t.Fatalf("unexpected review list: %+v", rev)
+	}
+
+	var out2 bytes.Buffer
+	resolveReq := `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"mailbox_review_resolve","arguments":{"id":"` + rev.Items[0].ID + `","resolution":"accept","apply":true}}}` + "\n"
+	if err := serveMCP(context.Background(), "", strings.NewReader(resolveReq), &out2); err != nil {
+		t.Fatalf("serveMCP resolve: %v", err)
+	}
+	resText := extractMCPToolText(t, strings.TrimSpace(out2.String()))
+	if !strings.Contains(resText, `"needs_review": false`) || !strings.Contains(resText, `"applied": true`) {
+		t.Fatalf("unexpected resolve output: %s", resText)
+	}
+}
+
+func extractMCPToolText(t *testing.T, line string) string {
+	t.Helper()
+	var env struct {
+		Error  *jsonRPCError `json:"error"`
+		Result struct {
+			IsError bool `json:"isError"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(line), &env); err != nil {
+		t.Fatalf("unmarshal response: %v\n%s", err, line)
+	}
+	if env.Error != nil {
+		t.Fatalf("rpc error: %+v", env.Error)
+	}
+	if env.Result.IsError || len(env.Result.Content) == 0 {
+		t.Fatalf("tool error or empty content: %s", line)
+	}
+	return env.Result.Content[0].Text
+}

@@ -11,11 +11,18 @@ import (
 	"mailboxboy/internal/store"
 )
 
-func cmdReview(ctx context.Context, args []string) error {
+func cmdReview(ctx context.Context, explicitMode string, args []string) error {
+	if m, rest, ok := flagVal(args, "--mode"); ok {
+		if explicitMode == "" {
+			explicitMode = m
+		}
+		args = rest
+	}
 	id, args, hasID := flagVal(args, "--id")
 	args, accept := hasFlag(args, "--accept")
 	args, spam := hasFlag(args, "--spam")
 	args, apply := hasFlag(args, "--apply")
+	args, asJSON := hasFlag(args, "--json")
 	limitRaw, args, hasLimit := flagVal(args, "--limit")
 	_ = args
 	db, err := store.Open(config.DatabasePath())
@@ -36,6 +43,9 @@ func cmdReview(ctx context.Context, args []string) error {
 		rows, err := db.ListReview(limit)
 		if err != nil {
 			return err
+		}
+		if asJSON {
+			return writeJSONStdout(formatReviewItems(rows))
 		}
 		if len(rows) == 0 {
 			fmt.Println("no messages in review")
@@ -58,20 +68,29 @@ func cmdReview(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	var removeLabels []string
 	switch {
 	case accept:
 		rec.NeedsReview = false
+		rec.Labels = withoutLabel(rec.Labels, config.ReviewLabel)
+		removeLabels = append(removeLabels, config.ReviewLabel)
 	case spam:
 		rec.NeedsReview = false
 		rec.DumpToSpam = true
+		rec.Labels = withoutLabel(rec.Labels, config.ReviewLabel)
+		removeLabels = append(removeLabels, config.ReviewLabel)
 	default:
 		return fmt.Errorf("usage: mailboxboy review --id ID --accept|--spam [--apply]")
 	}
 	if err := db.Upsert(rec); err != nil {
 		return err
 	}
-	fmt.Printf("updated local record %s review=%v spam=%v\n", rec.MessageID, rec.NeedsReview, rec.DumpToSpam)
 	if apply {
+		mb, err := openBackend(ctx, explicitMode)
+		if err != nil {
+			return err
+		}
+		defer mb.Close()
 		dec := policy.Decision{
 			DumpToSpam:  rec.DumpToSpam,
 			RemoveInbox: rec.DumpToSpam,
@@ -81,7 +100,30 @@ func cmdReview(ctx context.Context, args []string) error {
 		if rec.DumpToSpam {
 			dec.Labels = append(dec.Labels, config.SecurityLabel)
 		}
-		return applyDecision(ctx, doc, rec.MessageID, nil, dec)
+		if err := applyDecisionWithClient(ctx, mb, doc, rec.MessageID, dec, removeLabels); err != nil {
+			return err
+		}
 	}
+	if asJSON {
+		return writeJSONStdout(map[string]any{
+			"id":           rec.MessageID,
+			"needs_review": rec.NeedsReview,
+			"dump_to_spam": rec.DumpToSpam,
+			"labels":       rec.Labels,
+			"applied":      apply,
+		})
+	}
+	fmt.Printf("updated local record %s review=%v spam=%v\n", rec.MessageID, rec.NeedsReview, rec.DumpToSpam)
 	return nil
+}
+
+func withoutLabel(in []string, target string) []string {
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if s == target {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
 }
