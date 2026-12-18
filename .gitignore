@@ -1,8 +1,10 @@
+/bin/
 /mailboxboy
 /mailboxboy.exe
 *.exe
 *.test
 *.out
+*.log
 coverage.out
 .env
 .DS_Store

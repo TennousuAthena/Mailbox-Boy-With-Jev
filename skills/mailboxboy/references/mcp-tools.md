@@ -1,0 +1,119 @@
+# MailboxBoy MCP Tools Reference
+
+Start the built-in stdio Model Context Protocol (MCP) server with:
+
+```bash
+mailboxboy mcp
+```
+
+Optional `--mode imap|standalone` sets the default backend for the session. All JSON-RPC frames travel over `stdin`/`stdout`; diagnostic logs go exclusively to `stderr`.
+
+## MCP Client Configuration
+
+### Claude Desktop / Cursor / Generic MCP Host
+
+```json
+{
+  "mcpServers": {
+    "mailboxboy": {
+      "command": "/absolute/path/to/mailboxboy",
+      "args": ["mcp"],
+      "env": {
+        "MAILBOXBOY_CONFIG_DIR": "/path/to/config",
+        "MAILBOXBOY_DATA_DIR": "/path/to/data"
+      }
+    }
+  }
+}
+```
+
+> Tip: If `.env` lives in `MAILBOXBOY_CONFIG_DIR` (default `~/.config/mailboxboy/.env`), MailboxBoy loads it automatically — you do not need to duplicate credentials inside the MCP client JSON.
+
+### Claude Code / Codex / OpenCode
+
+Register the same stdio command (`command: "mailboxboy"`, `args: ["mcp"]`) in your agent's MCP configuration file.
+
+---
+
+## Tool Catalog
+
+### 1. `mailbox_status` (Read-Only)
+Inspects resolved mode, backend connectivity & capabilities, decision endpoint/model, taxonomy pack version, and SQLite statistics. Never returns passwords or API keys.
+
+```json
+{
+  "mode": "imap",
+  "check_backend": true
+}
+```
+
+### 2. `mailbox_labels_list` (Read-Only)
+Returns full `taxonomy.yaml` safety rules, owner hints, `pack_version`, `effective_pack_version`, and all label definitions.
+
+```json
+{}
+```
+
+### 3. `mailbox_labels_manage` (Mutating)
+Manages `taxonomy.yaml` and remote labels/folders via `action`:
+
+| `action` | Key Parameters | Effect |
+| --- | --- | --- |
+| `init` | `force` (bool) | Create default `taxonomy.yaml` |
+| `ensure` | `mode` (optional) | Create missing labels/folders on the remote mailbox |
+| `add` | `id`, `name`, `description`, `gmail`, `type`, `threshold` | Add a user label |
+| `set` | `id`, optional `name`/`description`/`gmail`/`threshold` | Update a user label |
+| `disable` | `id` | Disable a user label |
+| `safety` | `kind` (`spam`\|`fraud`), `enabled` (bool), `dump_to_gmail_spam` (bool) | Toggle safety rule or spam-dump behavior |
+
+Example (enable safe tag-only backfill mode):
+```json
+{
+  "action": "safety",
+  "kind": "fraud",
+  "dump_to_gmail_spam": false
+}
+```
+
+### 4. `mailbox_sync` (Dry-Run by Default)
+Runs incremental, `--full`, or `--since` classification. Resumes automatically by skipping messages already classified under the current `effective_pack_version`.
+
+```json
+{
+  "since": "7d",
+  "apply": false,
+  "pack_mode": "compact"
+}
+```
+
+Returns counts (`processed`, `skipped`, `applied`, `failed`), `label_counts`, updated `cursor`, and up to 50 item summaries.
+
+### 5. `mailbox_classify` (Dry-Run by Default)
+Classifies a single remote `id` or local `eml_path` and returns parsed `auth` signals, raw model `answers`, token `usage`, and policy `decision`.
+
+```json
+{
+  "id": "imap:1:43210",
+  "apply": false
+}
+```
+
+### 6. `mailbox_review_list` (Read-Only)
+Lists messages currently tagged for review (`待复核`) from SQLite with `spam_score`, `fraud_score`, `labels`, `snippet`, and policy `notes`.
+
+```json
+{
+  "limit": 30
+}
+```
+
+### 7. `mailbox_review_resolve` (Mutating)
+Marks a reviewed message as `accept` (keep in INBOX and strip `待复核`) or `spam` (move to Spam folder when `apply: true`).
+
+```json
+{
+  "id": "imap:1:43210",
+  "resolution": "accept",
+  "apply": true
+}
+```

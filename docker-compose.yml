@@ -1,5 +1,5 @@
-# Runtime files: ./config (OAuth + taxonomy) and ./data (SQLite).
-# Secrets stay on the host. Full steps: docs/deploy.md
+# Runtime files: ./config (taxonomy + optional OAuth for standalone) and ./data (SQLite).
+# Secrets stay on the host (.env for IMAP_* credentials / optional STARTLUX_API_KEY). Full steps: docs/deploy.md
 
 services:
   mailboxboy:
@@ -8,6 +8,8 @@ services:
     restart: unless-stopped
     # If ./config is owned by root on the server, uncomment:
     # user: "0:0"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "8080:8080"
     env_file:
@@ -17,8 +19,11 @@ services:
       MAILBOXBOY_DATA_DIR: /data
       MAILBOXBOY_LISTEN: ":8080"
       MAILBOXBOY_POLL: "5s"
-      TZ: Asia/Hong_Kong
-      # Optional instant Gmail push (Pub/Sub push URL: https://host/hooks/gmail?token=...)
+      STARTLUX_ENDPOINT: "http://host.docker.internal:8000/v1/systemone"
+      TZ: ${TZ:-UTC}
+      # Mode: standalone (Gmail OAuth) | imap | auto (default auto)
+      # MAILBOXBOY_MODE: imap
+      # Optional instant Gmail push in standalone mode (Pub/Sub push URL: https://host/hooks/gmail?token=...)
       # GMAIL_PUBSUB_TOPIC: projects/YOUR_PROJECT/topics/gmail-mailboxboy
       # MAILBOXBOY_WEBHOOK_TOKEN: change-me
     volumes:
