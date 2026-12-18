@@ -923,3 +923,172 @@ func TestIMAPConditionalStripRespectsPerDeliveryMembership(t *testing.T) {
 		t.Fatalf("校园 count after conditional strip = %d, want 1 (accepted delivery must survive)", n)
 	}
 }
+
+func TestIMAPStripWithInboxFilterMatchesTrackedDuplicates(t *testing.T) {
+	env := startTestIMAP(t, true)
+	rawDup := "From: alerts@university.edu\r\n" +
+		"To: tester@example.com\r\n" +
+		"Subject: Identical Notice\r\n" +
+		"Date: Fri, 18 Dec 2026 10:00:00 +0800\r\n" +
+		"Content-Type: text/plain; charset=UTF-8\r\n\r\n" +
+		"Identical body for INBOX filter test.\r\n"
+	env.appendRaw(t, "INBOX", rawDup)
+	env.appendRaw(t, "INBOX", rawDup)
+
+	ctx := context.Background()
+	c, err := New(ctx, config.IMAPConfig{
+		Host:      env.addr,
+		User:      "tester@example.com",
+		Pass:      "secret-pass",
+		TLSMode:   "insecure",
+		Inbox:     "INBOX",
+		LabelMode: "auto",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	ids, _, err := c.ListRecentIDs(ctx, 10)
+	if err != nil || len(ids) != 2 {
+		t.Fatalf("ListRecentIDs = %v, %v", ids, err)
+	}
+	if err := c.EnsureLabels(ctx, []string{"校园"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		if err := c.Apply(ctx, id, mailbox.ApplyRequest{AddLabels: []string{"校园"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := env.countMessages(t, "校园"); n != 2 {
+		t.Fatalf("校园 count = %d, want 2", n)
+	}
+
+	// Stripping `校园 --if INBOX` must match both tracked duplicates against INBOX UIDs.
+	stripped, err := c.StripLabelWhere(ctx, "校园", "INBOX")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stripped != 2 {
+		t.Fatalf("stripped = %d, want 2", stripped)
+	}
+	if n := env.countMessages(t, "校园"); n != 0 {
+		t.Fatalf("校园 count after --if INBOX strip = %d, want 0", n)
+	}
+	if n := env.countMessages(t, "INBOX"); n != 2 {
+		t.Fatalf("INBOX count = %d, want 2 (originals preserved)", n)
+	}
+}
+
+func TestIMAPConditionalStripSymmetricManualAndAmbiguousFallback(t *testing.T) {
+	t.Run("manual remove label with tracked condition label", func(t *testing.T) {
+		env := startTestIMAP(t, true)
+		raw := sampleEML("man1@example.com", "bursar@university.edu", "Tuition", "Unique manual label test")
+		env.appendRaw(t, "INBOX", raw)
+
+		ctx := context.Background()
+		c, err := New(ctx, config.IMAPConfig{
+			Host: env.addr, User: "tester@example.com", Pass: "secret-pass",
+			TLSMode: "insecure", Inbox: "INBOX", LabelMode: "auto",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		if err := c.EnsureLabels(ctx, []string{"校园", config.ReviewLabel}); err != nil {
+			t.Fatal(err)
+		}
+		// Simulate external mail client manually copying the message into 校园 (untracked).
+		env.appendRaw(t, "校园", raw)
+		// MailboxBoy tracks 待复核 on the same delivery.
+		ids, _, err := c.ListRecentIDs(ctx, 10)
+		if err != nil || len(ids) != 1 {
+			t.Fatalf("ListRecentIDs = %v, %v", ids, err)
+		}
+		if err := c.Apply(ctx, ids[0], mailbox.ApplyRequest{AddLabels: []string{config.ReviewLabel}}); err != nil {
+			t.Fatal(err)
+		}
+
+		stripped, err := c.StripLabelWhere(ctx, "校园", config.ReviewLabel)
+		if err != nil || stripped != 1 {
+			t.Fatalf("stripped = %d, err = %v; want 1", stripped, err)
+		}
+		if n := env.countMessages(t, "校园"); n != 0 {
+			t.Fatalf("校园 count = %d, want 0", n)
+		}
+	})
+
+	t.Run("tracked remove label with manual condition label", func(t *testing.T) {
+		env := startTestIMAP(t, true)
+		raw := sampleEML("man2@example.com", "bursar@university.edu", "Tuition", "Unique manual condition test")
+		env.appendRaw(t, "INBOX", raw)
+
+		ctx := context.Background()
+		c, err := New(ctx, config.IMAPConfig{
+			Host: env.addr, User: "tester@example.com", Pass: "secret-pass",
+			TLSMode: "insecure", Inbox: "INBOX", LabelMode: "auto",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		if err := c.EnsureLabels(ctx, []string{"校园", config.ReviewLabel}); err != nil {
+			t.Fatal(err)
+		}
+		ids, _, err := c.ListRecentIDs(ctx, 10)
+		if err != nil || len(ids) != 1 {
+			t.Fatalf("ListRecentIDs = %v, %v", ids, err)
+		}
+		if err := c.Apply(ctx, ids[0], mailbox.ApplyRequest{AddLabels: []string{"校园"}}); err != nil {
+			t.Fatal(err)
+		}
+		// Simulate external mail client manually copying the message into 待复核 (untracked).
+		env.appendRaw(t, config.ReviewLabel, raw)
+
+		stripped, err := c.StripLabelWhere(ctx, "校园", config.ReviewLabel)
+		if err != nil || stripped != 1 {
+			t.Fatalf("stripped = %d, err = %v; want 1", stripped, err)
+		}
+		if n := env.countMessages(t, "校园"); n != 0 {
+			t.Fatalf("校园 count = %d, want 0", n)
+		}
+	})
+
+	t.Run("competing duplicate in INBOX blocks manual fallback", func(t *testing.T) {
+		env := startTestIMAP(t, true)
+		raw := "From: alerts@university.edu\r\nTo: tester@example.com\r\nSubject: Dup\r\nContent-Type: text/plain\r\n\r\nCompeting duplicate body.\r\n"
+		env.appendRaw(t, "INBOX", raw)
+		env.appendRaw(t, "INBOX", raw)
+
+		ctx := context.Background()
+		c, err := New(ctx, config.IMAPConfig{
+			Host: env.addr, User: "tester@example.com", Pass: "secret-pass",
+			TLSMode: "insecure", Inbox: "INBOX", LabelMode: "auto",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		if err := c.EnsureLabels(ctx, []string{"校园", config.ReviewLabel}); err != nil {
+			t.Fatal(err)
+		}
+		// Manual untracked copy in 校园, tracked 待复核 on only one of the two INBOX deliveries.
+		env.appendRaw(t, "校园", raw)
+		ids, _, err := c.ListRecentIDs(ctx, 10)
+		if err != nil || len(ids) != 2 {
+			t.Fatalf("ListRecentIDs = %v, %v", ids, err)
+		}
+		if err := c.Apply(ctx, ids[0], mailbox.ApplyRequest{AddLabels: []string{config.ReviewLabel}}); err != nil {
+			t.Fatal(err)
+		}
+
+		stripped, err := c.StripLabelWhere(ctx, "校园", config.ReviewLabel)
+		if err != nil || stripped != 0 {
+			t.Fatalf("stripped = %d, err = %v; want 0 (ambiguous competing delivery in INBOX)", stripped, err)
+		}
+		if n := env.countMessages(t, "校园"); n != 1 {
+			t.Fatalf("校园 count = %d, want 1", n)
+		}
+	})
+}
