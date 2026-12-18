@@ -80,8 +80,15 @@ func firstNonEmptyEnv(keys ...string) string {
 
 // ResolveRawEndpoint returns the configured decision endpoint from environment
 // variables without normalizing or falling back to DefaultEndpoint.
+// Explicit endpoint variables take precedence over DECISION_DEFAULT_ENDPOINT
+// (used by container setups such as Docker Compose as a host-gateway fallback).
 func ResolveRawEndpoint() string {
-	return firstNonEmptyEnv("DECISION_ENDPOINT", "STARTLUX_ENDPOINT", "TYPESAFE_ENDPOINT")
+	return firstNonEmptyEnv(
+		"DECISION_ENDPOINT",
+		"STARTLUX_ENDPOINT",
+		"TYPESAFE_ENDPOINT",
+		"DECISION_DEFAULT_ENDPOINT",
+	)
 }
 
 // ResolveModel returns the configured decision model ID, falling back to DefaultModel.
@@ -92,9 +99,21 @@ func ResolveModel() string {
 	return DefaultModel
 }
 
-// ResolveAPIKey returns the configured Bearer token for the decision endpoint, if any.
+// ResolveAPIKey returns the configured Bearer token for the active decision
+// endpoint namespace, if any. When an explicit endpoint variable is set, only
+// the matching namespace's API key is returned so credentials are never sent to
+// a different host configured under another variable name.
 func ResolveAPIKey() string {
-	return firstNonEmptyEnv("DECISION_API_KEY", "STARTLUX_API_KEY", "TYPESAFE_API_KEY")
+	switch key, _ := firstNonEmptyEnvWithName("DECISION_ENDPOINT", "STARTLUX_ENDPOINT", "TYPESAFE_ENDPOINT"); key {
+	case "DECISION_ENDPOINT":
+		return firstNonEmptyEnv("DECISION_API_KEY")
+	case "STARTLUX_ENDPOINT":
+		return firstNonEmptyEnv("STARTLUX_API_KEY")
+	case "TYPESAFE_ENDPOINT":
+		return firstNonEmptyEnv("TYPESAFE_API_KEY")
+	default:
+		return firstNonEmptyEnv("DECISION_API_KEY", "STARTLUX_API_KEY", "TYPESAFE_API_KEY")
+	}
 }
 
 func NewClient() (*Client, error) {

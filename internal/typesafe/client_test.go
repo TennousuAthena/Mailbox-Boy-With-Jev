@@ -71,6 +71,7 @@ func TestSystemOneRetryAndParse(t *testing.T) {
 
 func TestStartLuxLocalDefaultsAndControls(t *testing.T) {
 	t.Setenv("DECISION_ENDPOINT", "")
+	t.Setenv("DECISION_DEFAULT_ENDPOINT", "")
 	t.Setenv("STARTLUX_ENDPOINT", "")
 	t.Setenv("TYPESAFE_ENDPOINT", "")
 	t.Setenv("DECISION_API_KEY", "")
@@ -200,4 +201,115 @@ func TestDecisionGenericEnvVars(t *testing.T) {
 	if c.HTTPClient.Timeout.String() != "45s" {
 		t.Fatalf("timeout = %v", c.HTTPClient.Timeout)
 	}
+}
+
+func TestResolveAPIKeyScopedToEndpointNamespace(t *testing.T) {
+	clearEnv := func(t *testing.T) {
+		t.Helper()
+		for _, k := range []string{
+			"DECISION_ENDPOINT", "STARTLUX_ENDPOINT", "TYPESAFE_ENDPOINT", "DECISION_DEFAULT_ENDPOINT",
+			"DECISION_API_KEY", "STARTLUX_API_KEY", "TYPESAFE_API_KEY",
+		} {
+			t.Setenv(k, "")
+		}
+	}
+
+	t.Run("DECISION_ENDPOINT does not send STARTLUX_API_KEY", func(t *testing.T) {
+		clearEnv(t)
+		var gotAuth string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotAuth = r.Header.Get("Authorization")
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model": "test-model",
+				"answers": map[string]any{
+					"safety.spam": map[string]any{"type": "noul", "noul": 0.05},
+				},
+			})
+		}))
+		defer srv.Close()
+
+		t.Setenv("DECISION_ENDPOINT", srv.URL)
+		t.Setenv("STARTLUX_ENDPOINT", "https://legacy.example/v1/systemone")
+		t.Setenv("STARTLUX_API_KEY", "legacy-startlux-secret")
+		t.Setenv("TYPESAFE_API_KEY", "legacy-typesafe-secret")
+
+		c, err := NewClient()
+		if err != nil {
+			t.Fatalf("NewClient: %v", err)
+		}
+		if c.APIKey != "" {
+			t.Fatalf("expected empty APIKey for DECISION_ENDPOINT without DECISION_API_KEY, got %q", c.APIKey)
+		}
+		q, err := NoulQuestion("Is spam?", "yes", "no")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.SystemOne(t.Context(), Request{
+			Model: DefaultModel,
+			State: State{
+				SchemaVersion: StateSchemaVersion,
+				Email: EmailState{
+					FromName: "A", FromAddress: "a@example.com", To: []string{"b@example.com"},
+					Subject: "s", Date: "d", BodyText: "hello", Snippet: "hello",
+				},
+				Owner: OwnerState{
+					Addresses: []string{"b@example.com"}, Note: "note",
+					KnownSenders: []string{}, CampusDomains: []string{},
+				},
+			},
+			Questions: map[string]Question{"safety.spam": q},
+		})
+		if err != nil {
+			t.Fatalf("SystemOne: %v", err)
+		}
+		if gotAuth != "" {
+			t.Fatalf("unexpected Authorization header sent across namespaces: %q", gotAuth)
+		}
+	})
+
+	t.Run("STARTLUX_ENDPOINT uses only STARTLUX_API_KEY", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("STARTLUX_ENDPOINT", "https://legacy.example/v1/systemone")
+		t.Setenv("DECISION_API_KEY", "other-decision-secret")
+		t.Setenv("TYPESAFE_API_KEY", "other-typesafe-secret")
+		if got := ResolveAPIKey(); got != "" {
+			t.Fatalf("expected empty key, got %q", got)
+		}
+		t.Setenv("STARTLUX_API_KEY", "matched-startlux-secret")
+		if got := ResolveAPIKey(); got != "matched-startlux-secret" {
+			t.Fatalf("got %q", got)
+		}
+	})
+
+	t.Run("DECISION_DEFAULT_ENDPOINT acts as fallback and preserves legacy key", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("DECISION_DEFAULT_ENDPOINT", "http://host.docker.internal:8000/v1/systemone")
+		t.Setenv("STARTLUX_API_KEY", "host-local-secret")
+
+		c, err := NewClient()
+		if err != nil {
+			t.Fatalf("NewClient: %v", err)
+		}
+		if c.Endpoint != "http://host.docker.internal:8000/v1/systemone" {
+			t.Fatalf("endpoint = %q", c.Endpoint)
+		}
+		if c.APIKey != "host-local-secret" {
+			t.Fatalf("api key = %q", c.APIKey)
+		}
+
+		// Explicit legacy endpoint overrides DECISION_DEFAULT_ENDPOINT.
+		t.Setenv("STARTLUX_ENDPOINT", "https://remote.example/v1/systemone")
+		if got := NormalizeEndpoint(ResolveRawEndpoint()); got != "https://remote.example/v1/systemone" {
+			t.Fatalf("explicit STARTLUX_ENDPOINT should override default, got %q", got)
+		}
+		// Explicit DECISION_ENDPOINT overrides both.
+		t.Setenv("DECISION_ENDPOINT", "https://decision.example/v1/decisions")
+		if got := NormalizeEndpoint(ResolveRawEndpoint()); got != "https://decision.example/v1/decisions" {
+			t.Fatalf("explicit DECISION_ENDPOINT should override all, got %q", got)
+		}
+		if got := ResolveAPIKey(); got != "" {
+			t.Fatalf("DECISION_ENDPOINT must not reuse STARTLUX_API_KEY, got %q", got)
+		}
+	})
 }

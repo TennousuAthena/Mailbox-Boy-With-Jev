@@ -326,6 +326,7 @@ func TestStatusRedactsDecisionEndpointCredentials(t *testing.T) {
 	t.Setenv("MAILBOXBOY_CONFIG_DIR", tmp)
 	t.Setenv("MAILBOXBOY_DATA_DIR", tmp)
 	t.Setenv("DECISION_ENDPOINT", "")
+	t.Setenv("DECISION_DEFAULT_ENDPOINT", "")
 	t.Setenv("DECISION_MODEL", "")
 	t.Setenv("DECISION_API_KEY", "")
 	t.Setenv("STARTLUX_ENDPOINT", "")
@@ -335,11 +336,19 @@ func TestStatusRedactsDecisionEndpointCredentials(t *testing.T) {
 	t.Setenv("TYPESAFE_API_KEY", "")
 
 	const request = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mailbox_status","arguments":{"check_backend":false}}}`
-	for _, tc := range []struct{ name, endpoint, want string }{
-		{"credentials", "http://user:secret@127.0.0.1:8000/v1/systemone", "http://127.0.0.1:8000/v1/systemone"},
-		{"decisions path", "https://user:secret@decision.example/v1/decisions", "https://decision.example/v1/decisions"},
-		{"malformed URL", "http://user:secret@127.0.0.1:bad/v1/systemone", "(invalid endpoint)"},
-		{"empty uses default", "", typesafe.DefaultEndpoint},
+	for _, tc := range []struct {
+		name     string
+		endpoint string
+		want     string
+		forbid   []string
+	}{
+		{"credentials", "http://user:secret@127.0.0.1:8000/v1/systemone", "http://127.0.0.1:8000/v1/systemone", []string{"user:secret"}},
+		{"decisions path", "https://user:secret@decision.example/v1/decisions", "https://decision.example/v1/decisions", []string{"user:secret"}},
+		{"query and fragment credentials", "https://decision.example/v1/decisions?api_key=query-secret&token=tok#frag-secret", "https://decision.example/v1/decisions", []string{"query-secret", "frag-secret", "api_key=", "token="}},
+		{"userinfo and query on bare host", "https://user:secret@decision.example?key=query-secret", "https://decision.example/v1/systemone", []string{"user:secret", "query-secret"}},
+		{"trailing question mark", "http://127.0.0.1:8000/v1/systemone?", "http://127.0.0.1:8000/v1/systemone", []string{"?"}},
+		{"malformed URL", "http://user:secret@127.0.0.1:bad/v1/systemone?key=query-secret", "(invalid endpoint)", []string{"user:secret", "query-secret"}},
+		{"empty uses default", "", typesafe.DefaultEndpoint, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("DECISION_ENDPOINT", tc.endpoint)
@@ -351,8 +360,13 @@ func TestStatusRedactsDecisionEndpointCredentials(t *testing.T) {
 			if err := json.Unmarshal([]byte(extractMCPToolText(t, out.String())), &status); err != nil {
 				t.Fatal(err)
 			}
-			if status.DecisionEndpoint != tc.want || strings.Contains(out.String(), "user:secret") {
-				t.Fatal("unexpected decision endpoint in status output")
+			if status.DecisionEndpoint != tc.want {
+				t.Fatalf("decision_endpoint = %q, want %q", status.DecisionEndpoint, tc.want)
+			}
+			for _, secret := range tc.forbid {
+				if strings.Contains(out.String(), secret) {
+					t.Fatalf("status output leaked %q", secret)
+				}
 			}
 		})
 	}

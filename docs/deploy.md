@@ -37,10 +37,11 @@ MailboxBoy/
 
 - `MAILBOXBOY_LISTEN=:8080`
 - `MAILBOXBOY_POLL=5s`
+- `DECISION_DEFAULT_ENDPOINT=http://host.docker.internal:8000/v1/systemone` (lowest-precedence host-gateway fallback; overridden by `DECISION_ENDPOINT`, `STARTLUX_ENDPOINT`, or `TYPESAFE_ENDPOINT` in `.env`)
 - `TZ=${TZ:-UTC}`
 - `restart: unless-stopped`
 
-Set `DECISION_ENDPOINT` in `.env` (for example `http://host.docker.internal:8000/v1/systemone` if your Decision / System One server runs on the Docker host, or a remote `/v1/decisions` / `/v1/systemone` URL).
+To target a remote or custom Decision / System One server, set `DECISION_ENDPOINT` (and optional `DECISION_API_KEY` / `DECISION_MODEL`) in `.env`.
 
 The container user is uid **1000**. Host files should be owned by that uid (typically the first non-root Linux user). If the bind mount is root-owned, set `user: "0:0"` in Compose.
 

@@ -126,6 +126,10 @@ func collectStatus(ctx context.Context, explicitMode string, checkBackend bool) 
 	endpoint := "(invalid endpoint)"
 	if u, err := url.Parse(typesafe.NormalizeEndpoint(rawEndpoint)); err == nil && u.Host != "" && u.Opaque == "" {
 		u.User = nil
+		u.RawQuery = ""
+		u.ForceQuery = false
+		u.Fragment = ""
+		u.RawFragment = ""
 		endpoint = u.String()
 	}
 	model := typesafe.ResolveModel()
